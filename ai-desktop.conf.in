@@ -1,0 +1,6 @@
+# Dedicated runtime directories only. Generated at installation.
+# Host owns the socket directory; agent may traverse but not list/write.
+d @SOCKET_DIR@ 0700 @HOST_UID@ @HOST_GID@ -
+a @SOCKET_DIR@ - - - - u::rwx,u:@AGENT_UID@:--x,g::---,m::--x,o::---
+# Agent-owned private runtime.
+d @RUNTIME_DIR@ 0700 @AGENT_UID@ @AGENT_GID@ -
