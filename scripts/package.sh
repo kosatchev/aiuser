@@ -1,14 +1,34 @@
 #!/bin/bash
-# Build the tag, never package a working tree or local migration reports.
+# Build from an immutable tag, even when the working tree has local settings.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 tag=${1:-v$(./aiuser version | cut -d' ' -f2)}
-[[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 2
-git rev-parse --verify "refs/tags/$tag^{commit}" >/dev/null
+[[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Invalid tag: $tag" >&2; exit 2; }
+commit=$(git rev-parse --verify "refs/tags/$tag^{commit}")
 name=aiuser-${tag#v}
 mkdir -p dist
-git -c tar.umask=0022 archive --format=tar --prefix="$name/" "refs/tags/$tag" -- \
+tmp=$(mktemp -d dist/.build.XXXXXXXX)
+trap 'rm -rf -- "$tmp"' EXIT
+git -c tar.umask=0022 archive --format=tar --prefix="$name/" "$commit" -- \
     ai aiuser aiuser.conf aiuser-desktop.conf.in migration.py install.sh uninstall.sh \
-    foot.ini weston.ini wallpaper.png README.md README.ru.md docs CHANGELOG.md SECURITY.md |
-    gzip -n > "dist/$name.tar.gz"
-(cd dist && sha256sum "$name.tar.gz" > "$name.tar.gz.sha256")
+    foot.ini weston.ini wallpaper.png README.md README.ru.md docs CHANGELOG.md SECURITY.md CONTRIBUTING.md |
+    gzip -n > "$tmp/$name.tar.gz"
+(
+    cd "$tmp"
+    sha256sum "$name.tar.gz" > "$name.tar.gz.sha256"
+    sha256sum -c "$name.tar.gz.sha256"
+    tar -xzf "$name.tar.gz"
+    cd "$name"
+    [[ -L ai && $(readlink ai) == aiuser && -x aiuser && -x install.sh && -x uninstall.sh ]]
+    for file in aiuser.conf aiuser-desktop.conf.in migration.py foot.ini weston.ini wallpaper.png; do
+        [[ -s "$file" ]]
+    done
+    [[ $(./aiuser version) == "aiuser ${tag#v}" && $(./ai version) == "aiuser ${tag#v}" ]]
+    ./ai completion bash | bash -n
+    awk -v heading="## ${tag#v}" '
+        /^## / { include = ($0 == heading); if (include) sections++; next }
+        include { print; if (NF) lines++ }
+        END { if (sections != 1 || !lines) exit 1 }
+    ' CHANGELOG.md > ../release-notes.md || { echo "Missing or duplicate notes for $tag" >&2; exit 1; }
+)
+mv -- "$tmp/$name.tar.gz" "$tmp/$name.tar.gz.sha256" "$tmp/release-notes.md" dist/

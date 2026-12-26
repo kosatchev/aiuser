@@ -8,6 +8,8 @@ export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 # Fixed, root-owned installation paths for portable appearance files.
 APPEARANCE_DIR=/etc/aiuser-launcher
 FOOT_CONFIG="$APPEARANCE_DIR/foot.ini"
+# Used by the installer and uninstaller when sourced.
+# shellcheck disable=SC2034
 WALLPAPER="$APPEARANCE_DIR/wallpaper.png"
 
 fail() { printf 'aiuser: %s\n' "$*" >&2; exit 1; }
@@ -44,6 +46,8 @@ init_host() {
     [[ "$HOST_UID" != 0 ]] || fail 'Run as the primary user, not root.'
     HOST=$(id -un)
     HOME_HOST=$(account_home "$HOST") || fail 'Cannot resolve host home.'
+    # Used to render tmpfiles rules when sourced.
+    # shellcheck disable=SC2034
     HOST_GID=$(id -g)
     [[ "$HOME" == "$HOME_HOST" ]] || fail 'HOME differs from the account database.'
     if [[ ${1:-} != diagnose ]]; then
@@ -54,9 +58,9 @@ init_host() {
     STATE="$HOME_HOST/.local/state/aiuser"
 }
 account_home() {
-    local entry name pw uid gid gecos home shell
+    local entry name home
     entry=$(getent passwd "$1") || fail "Missing account: $1"
-    IFS=: read -r name pw uid gid gecos home shell <<< "$entry"
+    IFS=: read -r name _ _ _ _ home _ <<< "$entry"
     [[ "$name" == "$1" && "$home" =~ ^/[a-zA-Z0-9._/-]+$ && "$home" != / ]] || fail "Unsupported account/home: $1"
     [[ "$(realpath -e -- "$home")" == "$home" && -d "$home" ]] || fail "Home must be physical: $home"
     printf '%s\n' "$home"
@@ -352,8 +356,9 @@ validate_limits() {
        "$CPU_QUOTA" =~ ^[1-9][0-9]{0,5}%$ &&
        "$TASKS_MAX" =~ ^[1-9][0-9]{0,8}$ ]] || fail 'Invalid resource limit. See aiuser help.'
     if [[ "$MEMORY_HIGH" != infinity ]]; then
-        local K=1 M=1024 G=1048576 high=${MEMORY_HIGH: -1} max=${MEMORY_MAX: -1}
-        (( ${MEMORY_HIGH%?} * high <= ${MEMORY_MAX%?} * max )) || fail 'MEMORY_HIGH exceeds MEMORY_MAX.'
+        local -A scale=([K]=1 [M]=1024 [G]=1048576)
+        local high=${MEMORY_HIGH: -1} max=${MEMORY_MAX: -1}
+        (( ${MEMORY_HIGH%?} * scale[$high] <= ${MEMORY_MAX%?} * scale[$max] )) || fail 'MEMORY_HIGH exceeds MEMORY_MAX.'
     fi
 }
 run_agent() {
@@ -409,7 +414,7 @@ _aiuser_completion() {
     local cur="${COMP_WORDS[COMP_CWORD]:-}"
     local prev="${COMP_WORDS[COMP_CWORD-1]:-}"
     local mode="${COMP_WORDS[1]:-}"
-    local app= sub= words= i endopts=no
+    local app='' sub='' words='' i endopts=no
 
     COMPREPLY=()
 
@@ -702,7 +707,7 @@ manage() {
 }
 
 diagnose() {
-    local mode=${1:-installed} file= dir="$HOME_HOST/.config/aiuser" pre=no package_errors=0
+    local mode=${1:-installed} file='' dir="$HOME_HOST/.config/aiuser" pre=no package_errors=0
     case "$mode" in
         installed) (( $# == 0 )) || fail 'Usage: aiuser doctor' ;;
         --preinstall) (( $# == 1 )) || fail 'Usage: ./aiuser doctor --preinstall'; dir=$BASE; pre=yes ;;
@@ -750,7 +755,7 @@ main() {
     BASE=$(dirname -- "$(realpath -e -- "${BASH_SOURCE[0]}")")
     case "${1:-help}" in
         help|-h|--help) help_text; return ;;
-        version|--version) echo 'aiuser 0.4.0'; return ;;
+        version|--version) echo 'aiuser 0.5.0'; return ;;
         install|uninstall|update) manage "$@"; return ;;
         completion) shift; cmd_completion "$@"; return ;;
     esac
