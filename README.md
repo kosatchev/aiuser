@@ -1,317 +1,353 @@
-# AI v2 — запуск инструментов разработки под aiuser
+# AI — portable v2 refactor (v3)
 
-Единая команда `ai` для Linux Mint / Ubuntu: запускает Codex CLI, Godot и другие приложения под отдельным непривилегированным пользователем. Weston — опциональный вложенный Wayland-композитор.
+A small Bash launcher for running development tools under a separate Linux account. It preserves the v2 command interface and nested Weston workflow while separating machine-specific settings from executable code.
 
-**Это разграничение прав Linux, а не полноценная песочница.** Weston и его штатный shell-процесс работают от `hostuser`; программы агента — от `aiuser`. Для исполнения заведомо вредоносного кода используйте отдельную виртуальную машину. Для более строгого графического разделения предпочтительна отдельная графическая сессия `aiuser`.
+**This is user-level isolation, not a complete sandbox.** Weston and its shell helpers run as the primary user. Applications launched by `ai` run as the configured agent account. Use a separate VM or a stronger isolation design for deliberately untrusted code. Do not run agent-modifiable projects, build scripts, IDE tasks or Git hooks as the primary user.
 
-## 1. Состав комплекта
+## Package contents
 
-| Файл | Назначение |
-| --- | --- |
-| `ai` | Управляющий Bash-скрипт. |
-| `install.sh` | Размещает файлы, применяет конфигурацию двух выделенных runtime-каталогов, сохраняет старые версии. |
-| `weston.ini` | Конфигурация вложенного Weston без панели запуска и XWayland. |
-| `ai-desktop.conf` | Правила systemd-tmpfiles для `/run/ai-desktop` и `/run/aiuser-runtime`. |
-| `README.md` | Данная справка. |
+| File | Purpose |
+|---|---|
+| `ai` | Launcher, shared validation functions, diagnostics and built-in Bash completion generator. |
+| `ai.conf` | Plain-text environment configuration. |
+| `install.sh` | Installs independent files; renders the tmpfiles template and generates completion. |
+| `uninstall.sh` | Previews and removes a matching installation, preserving agent data and backups. |
+| `weston.ini` | Ready-to-copy Weston settings; panel and XWayland disabled. |
+| `foot.ini` | Ready-to-copy settings for the nested terminal (maximized by default). |
+| `wallpaper.png` | Replaceable neutral wallpaper placeholder. Copied unchanged. |
+| `ai-desktop.conf.in` | Template for the two dedicated runtime directories. |
+| `README.md` | This guide. |
 
-В отличие от первой версии установщик не содержит копии `ai`. Системная конфигурация и конфигурация Weston доступны для просмотра отдельно.
+There is no embedded copy of the launcher in the installer. The installer imports shared functions from the trusted `ai` source to avoid duplicating configuration validation. After installation, `ai` does not depend on the installer or the source checkout.
 
-## 2. Что меняет установка
+## Requirements
 
-Установщик рассчитан именно на следующие имена и пути:
+The target is a systemd-based Debian/Ubuntu/Linux Mint installation with Bash 4+ and a standard `/run` directory. One primary user and one agent account per computer are supported. The primary user's home must be a physical, owner-controlled directory with mode `0700`. The agent must have a separate non-root UID, a separate physical home and no sudo permissions or listed sensitive group memberships. Both accounts and the workspace must already exist.
 
-```text
-/home/hostuser/                     # Личный аккаунт, должен иметь mode 0700
-    .local/bin/ai                    # Управляющий скрипт, mode 0700
-    .config/ai/weston.ini            # Конфигурация, mode 0600
-    .local/state/ai/desktop.lock     # Создаётся при управлении Weston
-/home/aiuser/
-    workspace/                       # Уже существующие проекты
-    .local/bin/codex                 # Уже установленный Codex
-    .codex/                          # Уже существующие настройки и история
-/etc/tmpfiles.d/ai-desktop.conf       # Системное правило, root:root 0644
-/run/ai-desktop/                     # Владелец hostuser, узкий ACL для aiuser
-    wayland-aiuser                 # Сокет создаёт Weston при запуске
-/run/aiuser-runtime/                # Владелец aiuser, mode 0700
-```
-
-Сохраняются `sudoers`, группы, профиль Codex, данные проектов и права на домашние каталоги. Установщик **не** отменяет старые ACL основной графической сессии автоматически. Root необходим только для установки правила tmpfiles и его явного применения (а также резервной копии прежнего правила).
-
-Существующие `ai`, `weston.ini` и `ai-desktop.conf` резервируются с суффиксом `.backup-YYYYMMDD-HHMMSS-PID`. Операции установки не атомарны для всего комплекта: если установка прерывается, проверьте сообщение об ошибке и наличие резервных копий.
-
-## 3. Установка / переход с первой версии
-
-Все команды — от `hostuser`. **Не запускайте установщик через sudo.** Не распаковывайте комплект в общий workspace, `/home/aiuser` или другой каталог, доступный агенту на запись: тогда он сможет подменить скрипт или конфигурацию, запускаемые от вашего имени.
-
-Предполагается, что `aiuser` уже существует, его основная группа — `aiuser`, основная группа `hostuser` — `hostuser`, рабочий каталог `/home/aiuser/workspace` существует и не является симлинком, а основной пользователь имеет к нему доступ.
-
-Установите необходимые пакеты:
+For a headless installation:
 
 ```bash
-sudo apt install weston wayland-utils acl
+sudo apt install acl
 ```
 
-Опционально (для терминала внутри Weston, частной шины D-Bus и диагностики X11):
+Bash, sudo, systemd-tmpfiles and standard utilities from coreutils/libc-bin are assumed to be installed. The launcher and installer do not install packages themselves. A functioning systemd **user** manager is not necessary for installation or `ai run`.
+
+Install the following only if you want the nested desktop:
 
 ```bash
-sudo apt install foot dbus-daemon x11-utils
+sudo apt install weston wayland-utils
 ```
 
-Остальные инструменты (`sudo`, `bash`, `systemd`, `flock`, `setpriv`, `timeout`, `stat`, `realpath`) обычно есть в Linux Mint / Ubuntu.
-
-Если Weston предыдущей версии активен:
+Optional components:
 
 ```bash
-ai stop
+sudo apt install foot              # ai desktop --terminal
+sudo apt install dbus-daemon       # --dbus
+sudo apt install util-linux        # flock, setpriv (--nnp)
+sudo apt install x11-utils         # doctor: X11 probe
+sudo apt install bash-completion   # automatic completion loading
 ```
 
-Если был запущен вручную, закройте его окно. Установщик не завершает чужие процессы и не удаляет оставшиеся сокеты. В случае ошибки `Existing nested socket` выясните, кто использует сокет, например:
+Codex is not required. Install and authorize it separately under the agent account if needed. Other executable applications are supported without modifying the launcher. The launcher expects the system binaries at the usual Debian-family paths (`/bin`, `/usr/bin`).
 
-```bash
-ss -xlpn | grep -F /run/ai-desktop/wayland-aiuser
-pgrep -a -u hostuser -x weston
+## Configure for your machine
+
+Edit `ai.conf` in the trusted source checkout **before** installation. The defaults are:
+
+```ini
+AGENT_USER=aiuser
+WORKSPACE=workspace
+CODEX_PATH=.local/bin/codex
+DESKTOP_WIDTH=1600
+DESKTOP_HEIGHT=900
+RUNTIME_DIR=/run/aiuser-runtime
+SOCKET_DIR=/run/ai-desktop
+SOCKET_NAME=wayland-aiuser
+WESTON_UNIT=ai-weston.service
 ```
 
-Не удаляйте сокет работающего процесса. При отсутствии процесса и после проверки, что это именно устаревший сокет выделенной среды, его можно убрать вручную. Не используйте `pkill weston` без уточнения экземпляра.
+| Key | Meaning |
+|---|---|
+| `AGENT_USER` | Existing agent account. |
+| `WORKSPACE` | Path relative to the agent's home. It must resolve to a physical directory, not a symlink. |
+| `CODEX_PATH` | Executable path relative to the agent's home. Used for direct `codex` invocations. |
+| `DESKTOP_WIDTH`, `DESKTOP_HEIGHT` | Initial Weston dimensions, 1–8192 pixels. |
+| `RUNTIME_DIR` | Private runtime directory owned by the agent, mode `0700`. |
+| `SOCKET_DIR` | Host-owned directory containing the nested display socket. |
+| `SOCKET_NAME` | Name of the nested Wayland socket. |
+| `WESTON_UNIT` | Name of the transient user service. |
 
-### Проверка прежнего ACL основной сессии
+The primary account, both home directories, UIDs and primary GIDs are derived from the running user and the system account database. There is no machine-specific username, UID or home path to replace in the scripts.
 
-```bash
-getfacl /home/hostuser
-getfacl "/run/user/$(id -u)"
-```
+The configuration is data, **not a shell script**. Use one unquoted `KEY=VALUE` per line; whole-line comments and blank lines are accepted. No spaces inside values, shell substitutions, quotes, unknown keys or duplicate keys. All listed keys are required. Relative paths cannot contain `.` or `..` components. The two runtime paths must be distinct single-level directories directly below `/run`, with names starting `ai-` or `aiuser-`. The socket name must start `wayland-`; the unit must match `ai-*.service`. These restrictions prevent configuration mistakes from turning the installer into a general-purpose root filesystem permission tool.
 
-Если в runtime-каталоге осталась **именно старая запись** `user:aiuser:--x`, добавленная при первоначальном эксперименте с Weston, удалите её явно:
+The system tmpfiles file is generated with numeric IDs obtained on the destination machine. Do not copy the generated system file to a different machine: run the installer there instead. If accounts are deleted/re-created with different IDs, inspect and replace the previous installation explicitly.
 
-```bash
-setfacl -x u:aiuser "/run/user/$(id -u)"
-```
+## Installation and upgrade from v2
 
-Не удаляйте все ACL рекурсивно. Проверьте результат `getfacl`. Личный домашний каталог и стандартный runtime основной сессии должны быть закрыты (0700). Если вы меняли другие ACL сознательно, сначала разберитесь в назначении этих прав.
+All commands below are run as the primary user. Do not run the installer itself using sudo. Keep the source checkout in your private home, **never** in the agent's workspace or a directory writable by the agent. Inspect all package files before running them.
 
-### Запуск установщика
+1. Stop the previous managed Weston using the old launcher, if running:
 
-Сохраните архив в личном каталоге, например `~/Downloads/ai-v2.zip`:
+   ```bash
+   ai stop
+   ```
 
-```bash
-cd ~/Downloads
-unzip ai-v2.zip
-cd ai-v2
-less install.sh
-less ai
-less weston.ini
-less ai-desktop.conf
-bash install.sh
-```
+   Close any earlier manually launched Weston instance. Exit active agent applications if possible. The installer refuses existing/stale nested sockets and unexpected runtime directory permissions; it does not silently delete or repair them.
 
-При необходимости добавьте `~/.local/bin` в PATH:
+2. Extract the new package and enter its directory. For example, if the archive is in Downloads:
+
+   ```bash
+   cd ~/Downloads
+   unzip ai-v3-simple.zip
+   cd ai-v3
+   ```
+
+3. Review settings and source files:
+
+   ```bash
+   nano ai.conf
+   less ai
+   less install.sh
+   less uninstall.sh
+   less weston.ini
+   less foot.ini
+   less ai-desktop.conf.in
+   ```
+
+   For subsequent upgrades, preserve custom settings by reviewing the installed `~/.config/ai/ai.conf` and copying the desired values to the new source configuration. The installer installs the source configuration, rather than merging settings automatically.
+
+4. Install and check:
+
+   ```bash
+   bash install.sh
+   ~/.local/bin/ai doctor
+   ```
+
+   The installer asks sudo to install, back up and apply the system tmpfiles rule and to copy the two shared appearance files. It creates the two dedicated runtime directories and, if absent, `/etc/ai-launcher/`. It validates the rendered template against the expected directives and verifies the resulting ACL and runtime mode. No changes are made to sudoers, account groups, host runtime ACL, Codex data or workspace permissions.
+
+If `ai` is not found, ensure `~/.local/bin` is on `PATH`, for example:
 
 ```bash
 export PATH="$HOME/.local/bin:$PATH"
 ```
 
-Запустите:
+The launcher refuses to load machine-specific configuration from an unprotected host home. If the old configuration granted the agent access to the primary user's `/run/user/UID`, inspect it and explicitly revoke that access before upgrading. Do not apply recursive `chmod` or ACL resets. In the usual case where the old agent ACL entry is the only extra entry, removing that entry is sufficient:
 
 ```bash
-ai help
-ai doctor
-ai run id
-ai run pwd
-ai run codex --version
+getfacl "/run/user/$(id -u)"
+# Only if this ACL entry was previously granted deliberately and should be removed:
+setfacl -x u:aiuser "/run/user/$(id -u)"
+getfacl "/run/user/$(id -u)"
 ```
 
-`ai doctor` запросит sudo для проверки прав от имени другого пользователя и анализа sudo-политики. Отсутствие ошибок ещё не доказывает безопасность всей системы.
+Use the actual configured agent account instead of `aiuser` when different. Verify that the runtime directory is private (`0700`) afterward; do not blindly reset the entire ACL.
 
-## 4. Команды
+### Installed files
 
-| Команда | Назначение |
-| --- | --- |
-| `ai` / `ai help` | Справка. |
-| `ai run` | Интерактивный Bash агента в исходном терминале. |
-| `ai run codex` | Codex в исходном терминале, без передачи графических переменных. |
-| `ai run codex resume --all` | Возобновление старой сессии. |
-| `ai run git status` | Git от имени агента. |
-| `ai desktop` | Запустить только Weston. Команда возвращает управление после проверки готовности. |
-| `ai desktop codex` | Codex в исходном терминале, графика в Weston. |
-| `ai desktop codex resume --all` | Возобновление старого диалога с доступом к вложенной графике. |
-| `ai desktop godot` | Godot в Weston (для Wayland-совместимой сборки). |
-| `ai desktop bash` | Bash в исходном терминале, с графическим окружением Weston. |
-| `ai desktop --terminal` | foot с Bash внутри Weston. |
-| `ai desktop --terminal codex` | Codex в foot внутри Weston. |
-| `ai desktop --dbus godot` | Запуск приложения с отдельной временной D-Bus-сессией. |
-| `ai run --nnp codex` | Дополнительный режим `no_new_privs`, только после проверки совместимости. |
-| `ai stop` | Остановка только управляемого Weston. |
-| `ai status` | Состояние сервиса, runtime и ACL; не выполняет активный протокольный тест. |
-| `ai doctor` | Диагностика прав, групп, sudo, доступности графических интерфейсов. |
-| `ai logs` / `ai logs -f` | Журнал Weston текущей загрузки. |
-
-Опции `--terminal`, `--dbus`, `--nnp` ставятся **перед** запускаемой командой. Разделитель `--` завершает разбор опций управляющего скрипта. Аргументы приложения передаются без `eval` и без интерполяции в строку shell-кода.
-
-`codex` и его точный абсолютный путь обрабатываются специально: `--no-daemon` добавляется в начало аргументов, если он не указан первым. Это относится к прямому вызову `ai run codex ...` / `ai desktop codex ...`, а не к командам Codex, вручную введённым позднее в Bash агента. Внутри оболочки при необходимости используйте `codex --no-daemon ...`.
-
-## 5. Рабочий каталог
-
-Если физический текущий каталог находится внутри `/home/aiuser/workspace`, он сохраняется, включая переход через симлинк. Иначе используется корень workspace.
-
-```bash
-cd ~/Projects/hobby/Busik
-ai desktop codex
+```text
+~/.local/bin/ai
+~/.config/ai/ai.conf
+~/.config/ai/weston.ini
+/etc/ai-launcher/foot.ini             # root-owned, mode 0644
+/etc/ai-launcher/wallpaper.png        # root-owned, mode 0644
+~/.local/share/bash-completion/completions/ai
+~/.local/state/ai/desktop.lock        # created when managing Weston
+/etc/tmpfiles.d/ai-desktop.conf       # generated, root-owned
+/run/ai-desktop/                      # default socket directory
+/run/aiuser-runtime/                 # default private agent runtime
 ```
 
-Такой вызов работает, если старый путь `~/Projects/hobby` действительно является симлинком на `/home/aiuser/workspace`. Скрипт не создаёт этот симлинк и не переписывает исторические пути Codex.
+Existing launcher/configuration/completion files, shared appearance files and the system rule are backed up using `.backup-YYYYMMDD-HHMMSS-PID`. The installer recognizes the standard v2 tmpfiles rules. Unexpected existing rules cause a safe refusal rather than being overwritten.
 
-Перед запуском sudo управляющий скрипт покидает текущий каталог. Переход в каталог проекта выполняется только **после** смены UID. Это позволяет не передавать процессу агента открытый текущий каталог личной области. Не запускайте из общего workspace сами host-скрипты, настройки shell, IDE или сборки под `hostuser`.
+The installed files are not a transaction: a failed installation can leave some files updated. Read the error and inspect the backup filenames before retrying. If changing the runtime directory names, unit name or agent identity, stop the old desktop first. Existing directories must already match the new expected ownership/ACL or the installer refuses them. Old, unused runtime objects are not automatically removed; once the old rules are no longer present they disappear after a reboot.
 
-## 6. Графические режимы
+## Appearance (ordinary files, no templates)
 
-`ai run`: консольный режим, без `DISPLAY`, `WAYLAND_DISPLAY`, `WAYLAND_SOCKET` или личных IPC-переменных. Не включает Weston.
+The installer copies `weston.ini`, `foot.ini` and `wallpaper.png` byte-for-byte. Only the tmpfiles rule and Bash completion are generated. The fixed `/etc/ai-launcher/` directory lets both users read the appearance assets without exposing the primary user's home or substituting machine-specific paths. It is owned by root (0755); the two installed assets are owned by root (0644). Do not use a private or confidential image: the wallpaper is readable by local users.
 
-`ai desktop COMMAND`: консольный вывод остаётся в исходном терминале, а Wayland-приложения могут открываться в Weston. `ai desktop --terminal COMMAND` дополнительно запускает `foot` от `aiuser` внутри Weston и помещает консольную команду в его PTY.
+- **Wallpaper:** replace `wallpaper.png` in the trusted package before installation. The bundled PNG is a small neutral solid-color placeholder. `weston.ini` uses `background-image=/etc/ai-launcher/wallpaper.png` and `background-type=scale-crop`. To use only a solid background, comment out the `background-image` line and set `background-color`.
+- **Terminal:** edit the supplied `foot.ini`. It sets `initial-window-mode=maximized` in `[main]`. Use `windowed` or `fullscreen` if preferred. `ai desktop --terminal` explicitly passes the installed configuration to Foot. The agent's own `~/.config/foot/foot.ini` is neither modified nor loaded as the default for this launcher mode; other Foot launches can still use it.
+- **Panel and launcher:** intentionally disabled. No icon, bridge, helper service, Xterm or host-user terminal is added. Start a terminal using `ai desktop --terminal` or `ai desktop --terminal codex`.
 
-Пример для Godot:
+To apply a changed source file, stop Weston (`ai stop`) and rerun `bash install.sh` from the trusted package. Existing installed files are backed up. Alternatively, edit the installed host-owned `~/.config/ai/weston.ini`, or use `sudoedit /etc/ai-launcher/foot.ini` to change the shared terminal configuration; keep the corresponding source files in sync before reinstalling. Restart Weston for its configuration/image changes; restart the terminal for Foot configuration changes. Do not add launchers that execute agent-controlled programs as the primary user. Installing a different appearance does not change sudoers, ACLs or the compositor's `NoNewPrivileges` property.
+
+## Commands
+
+| Command | Action |
+|---|---|
+| `ai run` | Start an interactive Bash as the agent, in the current terminal. |
+| `ai run codex` | Start Codex in the current terminal, without passing a graphical display. |
+| `ai desktop` | Start/reuse the nested Weston desktop, then return to the current shell. |
+| `ai desktop codex` | Start/reuse Weston and run Codex in the current terminal; applications can use the nested display. |
+| `ai desktop --terminal` | Open a foot terminal running Bash inside Weston. |
+| `ai desktop --terminal codex` | Open Codex in a foot terminal inside Weston. |
+| `ai desktop godot` | Launch Godot as the agent with access to the nested display. |
+| `ai stop` | Stop the managed Weston only. |
+| `ai status` | Display service, socket and runtime status. |
+| `ai logs [-f]` | Read/follow the Weston journal. |
+| `ai doctor` | Check dependencies and isolation without starting applications or repairing settings. |
+| `ai completion bash` | Print the static completion registration. |
+| `ai help` | Display usage (no account or graphical dependency checks). |
+
+Launcher options must appear before the application name. Use `--` to end launcher option parsing. All following arguments go to the application unchanged, except for direct Codex invocations, which receive `--no-daemon` unless it is already the first Codex argument.
 
 ```bash
-cd /home/aiuser/workspace/Busik
+ai run codex resume --all
+ai desktop --terminal codex resume --all
 ai desktop godot --display-driver wayland --editor --path .
-```
-
-Доступность имени `godot` и параметра `--display-driver wayland` зависит от установки и версии Godot. Проверяйте `ai run godot --help`. Нативная графика и аппаратное ускорение зависят от Mesa/NVIDIA, прав на устройства GPU, Weston и самой сборки приложения.
-
-Сервис `ai-weston.service` — временный systemd user service пользователя `hostuser`, не включённый в автозагрузку. Управляется `systemd-run --user` и `systemctl --user`. Для запуска нужен родительский графический дисплей. Weston получает чистое окружение с одним родительским дисплеем: переменные X11 или Wayland. Это выбирает вложенный backend в стандартной конфигурации Weston. Отсутствие графического дисплея — ошибка, а не запрос DRM-режима.
-
-Панель Weston скрыта, чтобы не использовать штатные ярлыки запуска программ от основного пользователя; это не гарантирует отсутствие всех привилегированных интерфейсов и не изолирует Weston от его клиента. Не добавляйте в `weston.ini` лаунчеры или сторонние модули, не проверив их модель доверия.
-
-### Переменные окружения
-
-В `ai run` и `ai desktop` используется `env -i`. Явно разрешены `HOME`, `USER`, `LOGNAME`, `SHELL`, фиксированный `PATH`, `LANG`, `TERM`, при наличии `COLORTERM`, а также свой `XDG_RUNTIME_DIR`. Для графического режима добавляются только вложенный `WAYLAND_DISPLAY` и `XDG_SESSION_TYPE=wayland`.
-
-Личный SSH Agent, токены из переменных окружения, Xauthority, основной дисплей и D-Bus не копируются. Секреты уже сохранённые в каталоге агента остаются ему доступны. Программы и shell-скрипты агента могут сами установить любые доступные им переменные; их файловые и сетевые права этим не ограничиваются.
-
-### ACL сокета
-
-Каталог `/run/ai-desktop` принадлежит `hostuser`. Именованный ACL агента содержит только `--x`, то есть он может обращаться к известному объекту, но не может листать, создавать, удалять или заменять файлы каталога.
-
-Ожидаемый ACL каталога:
-
-```text
-user::rwx
-user:aiuser:--x
-group::---
-mask::--x
-other::---
-```
-
-Ожидаемый ACL сокета после запуска:
-
-```text
-user::rw-
-user:aiuser:rw-
-group::---
-mask::rw-
-other::---
-```
-
-`ai desktop` проверяет точное соответствие ACL каталога. При новом запуске единственное изменение ACL — установка прав на **новый сокет Weston**, после которой выполняется реальная попытка подключения от `aiuser` через `wayland-info`. При повторном запуске старые ACL не исправляются автоматически. Если изменить права существующего сокета намеренно, команда откажется использовать его. Новое создание сокета (явный запуск после остановки) снова предоставляет предусмотренный доступ.
-
-Правила tmpfiles применяются при установке и загрузке ОС; они восстанавливают предусмотренные права выделенного каталога при следующем применении. Если нужен постоянный запрет Weston, измените/удалите правило осознанно, не полагайтесь на одноразовый `setfacl -x` до перезагрузки.
-
-## 7. Диагностика и безопасность
-
-```bash
-ai doctor
-ai desktop
-ai doctor
-ai desktop wayland-info
-ai desktop --terminal
-```
-
-В открывшемся foot:
-
-```bash
-whoami
-id
-pwd
-echo "$WAYLAND_DISPLAY"
-echo "$XDG_RUNTIME_DIR"
-```
-
-Ожидаемый UID — `aiuser`, сокет — `/run/ai-desktop/wayland-aiuser`, runtime — `/run/aiuser-runtime`. Для реальной проверки запрета:
-
-```bash
-ai run ls /home/hostuser
-```
-
-Ожидается `Permission denied`. Кодекс и его история не должны зависеть от файлов старой установки.
-
-`ai doctor` не исправляет ACL и не изменяет конфигурацию. Проверяет режимы личного home/runtime и runtime агента, права workspace, точный ACL каталога Weston, известные чувствительные группы, фактическую доступность путей от имени агента, правила sudo, наличие `use_pty` в выводе sudo, пробу X11 (при наличии xdpyinfo и DISPLAY), пробу основного Wayland и работу вложенного Weston (если запущен). Для точной проверки прав используется sudo с фиксированными системными командами, не с агентскими shell-настройками. Проверки подключения и sudo могут создавать временные соединения/служебные записи, но не выдают новых прав.
-
-`[FAIL]` — конкретная проблема, код завершения ненулевой. `[WARN]` — непроверенное условие, ограничение или неоднозначный результат. При отсутствии нужного дисплея вывод предупреждения нормален; отсутствие ошибок не является результатом полного аудита. `use_pty` по умолчанию включён в новых версиях sudo, но может зависеть от правил; диагностический текст не заменяет проверку применимой политики.
-
-Чувствительные группы (`sudo`, `wheel`, `docker`, `disk`, `lxd`, `incus-admin`, `libvirt`, `input` и другие из списка в скрипте) блокируют обычный запуск. Список не исчерпывающий. Отдельные правила sudo, устройства, capabilities, политику polkit и доступ к сервисам следует проверять отдельно. Не добавляйте агента в группы ради исправления GPU без анализа их полномочий.
-
-Права каталога `/run/ai-desktop` нельзя проверять только по `ls -ld`: групповые биты отображают ACL-маску (0710 при маске `--x`). Если ошибка ACL обнаружена, посмотрите `getfacl` и выясните причину. Если хотите явно восстановить именно конфигурацию этой среды (не основного домашнего каталога), остановите Weston и выполните:
-
-```bash
-sudo systemd-tmpfiles --create /etc/tmpfiles.d/ai-desktop.conf
-getfacl /run/ai-desktop
-ai doctor
-```
-
-Это изменяет права двух выделенных runtime-каталогов. Не выполняйте команду, если изменения прав были намеренным запретом среды.
-
-### Дополнительный no_new_privs
-
-Weston запускается с `NoNewPrivileges=yes` в своем systemd-сервисе. Для процессов агента это **не** включено автоматически: Codex может использовать механизмы песочницы, совместимость которых следует проверить.
-
-```bash
-ai run --nnp sh -c 'grep ^NoNewPrivs: /proc/self/status'
-ai run --nnp codex --version
+ai run python3 script.py 'argument with spaces'
 ai run --nnp codex
+ai desktop --dbus godot
 ```
 
-Ожидаемый статус первой проверки — `NoNewPrivs: 1`. Проверьте выполнение обычных sandbox-команд Codex. При ошибке не отключайте встроенную песочницу ради обхода: используйте обычный `ai run codex` и исследуйте причину. `no_new_privs` ограничивает получение новых привилегий при exec, не отменяет уже имеющиеся права и не изолирует сеть или файлы.
+`--nnp` uses `setpriv --no-new-privs` for the application and its children; it is optional because some development sandboxes/tools may need capabilities that this setting prevents. `--dbus` creates a separate D-Bus session for the invocation; it never passes the primary user's session bus address. `ai run` is not a strict prohibition on graphics: a process with the agent UID can still discover and connect to an already-authorized nested socket.
 
-### D-Bus
+If the physical current directory is inside the configured workspace, it is preserved, including when reached through a symlink. Otherwise the launcher uses the workspace root. The primary user's launcher leaves the current directory before launching external agent commands; only the switched UID enters the workspace to execute the application. The agent can read/write its own workspace but must not be given access to the primary user's private home.
 
-Автоматической отдельной шины для каждого графического приложения больше нет. При необходимости используйте `--dbus`; этот режим запускает `dbus-run-session` под `aiuser`. Такая шина живёт вместе с запускаемой командой, а не со всем Weston; это не полноценная login-сессия. Основная системная шина D-Bus и сетевые сервисы могут оставаться доступными в пределах их собственной политики.
+### Lifecycle and dependency checks
 
-## 8. Ограничения, которые эта реализация не устраняет
+`ai run` checks the core dependencies and isolation only. `ai desktop` additionally checks the graphical stack, and `--terminal` requires foot. `--dbus` and `--nnp` check their own helpers only when selected. The requested executable is checked under the agent UID, without running it, before the compositor is started. `ai doctor` inventories all launcher dependency groups, including optional completion support and Codex availability. Missing graphical or optional tools do not make the console-only installation insecure.
 
-1. **Weston работает от hostuser.** Он и его shell/helper-процессы остаются доверенными компонентами, принимающими данные от агента. Возможная уязвимость Weston или графического драйвера может нарушить изоляцию. Буфер обмена, drag-and-drop и набор расширений протокола не прошли полноценного аудита. XWayland и звук специально не настраиваются.
-2. **Терминал основного пользователя.** В режимах `ai run` и гибридном `ai desktop codex` недоверенный вывод отображается доверенным терминальным эмулятором. Проверьте `use_pty` и ограничения чтения/записи clipboard (OSC 52 и другие управляющие последовательности). PTY не фильтрует escape-последовательности. Режим `--terminal` помещает сам foot под UID агента, но Weston по-прежнему доверенный процесс.
-3. **Общий workspace.** Агент может изменить скрипт сборки, Git hooks, настройки IDE или код игры. Если потом запустить их от `hostuser`, это обходит файловую изоляцию. Git, IDE, Godot и тесты общих проектов лучше запускать через `ai`. Не открывайте агентские `safe.directory` без необходимости и не запускайте автоматически shell-активацию проекта (`direnv` и т. п.) от основного пользователя.
-4. **Сеть.** Интернет, localhost, домашняя сеть, системный D-Bus и локальные сервисы не изолированы. Для этого нужна отдельная сетевая политика, например firewall с правилами по UID, с учётом API Codex. Не изменяем сетевые настройки автоматически.
-5. **История и секреты.** Перенесённая история Codex, токены и всё, что хранится в домашнем каталоге `aiuser`, доступны его процессам в пределах их прав и песочницы. Не копируйте туда ключи основного пользователя.
-6. **Один UID для всех режимов.** `ai run` не является принудительным headless-режимом: при работающем Weston агент может самостоятельно подключиться по известному адресу. Агентские приложения могут видеть/изменять файлы и взаимодействовать с другими процессами того же UID. Системные службы, ядро и GPU общие.
-7. **Отдельный runtime.** `/run/aiuser-runtime` — выделенный технический каталог, а не полноценный `pam_systemd`/logind-сеанс: сохраняется до перезагрузки, а не только до выхода пользователя. Не заменяет отдельный пользовательский рабочий стол.
-8. **Остановка.** `ai stop` завершает только управляемый Weston; терминальный Codex, сборки и фоновые процессы `aiuser` могут продолжаться. Остановите их отдельно, если требуется полностью завершить работу.
+Weston is a transient systemd user service, not an automatically restarted background daemon. A lock protects normal concurrent desktop start/stop operations. The launcher reuses an active, validated nested display. A newly created socket is granted the precise agent ACL; existing directory and socket ACLs are checked rather than silently repaired. An unmanaged/stale socket is not removed automatically. Closing the Weston window is a normal way to stop the desktop. Foot and its child process may report `Broken pipe` or `SIGHUP` when the compositor is closed. `ai stop` does not kill all agent processes or stop a console Codex session.
 
-Не используйте `xhost +` и не добавляйте агента в `docker` или `sudo`; не передавайте основной `DISPLAY`, Xauthority, runtime, SSH Agent, Docker socket или личные файлы. Не отключайте песочницу Codex для исправления GUI. Для строгой границы безопасности используйте VM или отдельное устройство, а не только раздельные UID.
+## Bash completion
 
-## 9. Обновление, откат и удаление
-
-Перед обновлением остановите Weston командой `ai stop`. Запускайте новый установщик из проверенного личного каталога, а не из workspace. Не требуется переустановка Codex. Для отката остановите Weston и вручную восстановите соответствующие резервные копии `ai`, `weston.ini` и системного правила tmpfiles из одной установки. Восстановление системного правила требует sudo; его применение явное. Не восстанавливайте старый ACL основного runtime, если он больше не нужен.
-
-Для удаления остановите Weston, убедитесь в завершении необходимых приложений агента и удалите только файлы управляющей инфраструктуры:
+The installer generates the file from the trusted launcher. No modification of `.bashrc` is made. With active `bash-completion` and its standard user data directory, Bash loads it automatically. To enable it immediately in the current Bash shell (or refresh it after upgrading):
 
 ```bash
-ai stop
-rm -- ~/.local/bin/ai ~/.config/ai/weston.ini
-sudo rm -- /etc/tmpfiles.d/ai-desktop.conf
+source "$HOME/.local/share/bash-completion/completions/ai"
 ```
 
-Не удаляйте `/home/aiuser`, `workspace` или `.codex`. Выделенные каталоги в `/run` исчезнут при перезагрузке, если правило не будет восстановлено. Не удаляйте runtime с живыми процессами. Резервные копии и журнал можно сохранить отдельно или удалить осознанно.
+Examples: `ai doc<Tab>` completes to `ai doctor`; `ai d<Tab><Tab>` offers `desktop` and `doctor`; `ai desktop --t<Tab>` offers `--terminal`. The static completion covers launcher commands/options and selected Codex commands/options; it does not try to discover all commands in the agent's environment. Completion runs as the primary user, so it must not execute or import anything from the agent workspace. It does not launch sudo, Codex or Weston.
 
-## 10. Выполненные проверки и статус
+## Diagnostics and troubleshooting
 
-- `bash -n` для обоих скриптов.
-- Функциональные тесты запуска на имитированных sudo, systemd, Weston, foot и D-Bus: аргументы и спецсимволы не интерпретируются повторно, графические переменные и тестовый секрет не переносятся, выбор рабочего каталога/симлинка корректен, `--no-daemon` добавляется, `--nnp` включает флаг, Weston переиспользуется, неверный ACL и небезопасные режимы/группы приводят к отказу, чужой сокет не удаляется.
-- Реальное применение правил `systemd-tmpfiles` в отдельном временном корне (с эквивалентным числовым UID в ACL для офлайн-теста) и проверка ядром доступа агента и постороннего UID к выделенным каталогам.
+```bash
+ai doctor
+ai status
+ai logs
+```
 
-**Не выполнено:** интеграционный запуск на вашем ноутбуке с реальными sudo/PAM, systemd user manager, графическим сервером, GPU, Godot и Codex. Не проводилось тестирование на проникновение. Проверки `ai doctor` предназначены для локальной диагностики; перед ежедневным использованием необходима проверка на целевой системе.
+The diagnostic reports dependency availability, private directory modes, account group membership, sudo policy, access to workspace and host paths, graphical probes and a preliminary readiness summary. Codex is checked for executability, not executed. Active X11/Wayland probes run fixed system programs under the agent UID. They may require sudo authentication. Negative graphical probes are not proof that all possible access paths are blocked. If the host home/configuration is unsafe, diagnostics stop early rather than reading potentially untrusted configuration.
 
-## 11. Справочные материалы
+Statuses: `OK`, `FAIL`, `WARN`, `MISSING`, `SKIP`, `READY`, `UNAVAILABLE`. A missing non-core dependency is not itself a security failure. Readiness is conservative and is not a live integration test. For a completed diagnostic, exit codes are 0 (no critical failure), 1 (security failure), 2 (missing core dependency), or 3 (inconclusive critical checks), in that priority order. Initialization errors return 1.
 
-- Weston (Ubuntu 24.04): https://manpages.ubuntu.com/manpages/noble/man1/weston.1.html
-- systemd-tmpfiles ACL: https://www.freedesktop.org/software/systemd/man/latest/tmpfiles.d.html
-- sudoers/use_pty: https://man7.org/linux/man-pages/man5/sudoers.5.html
+### False sudo failure in v2
+
+Some sudo releases return exit status zero when `sudo -l -U USER` explicitly reports that the user is not allowed to run sudo. The new version examines the C-locale policy output for the configured user instead of treating a successful exit code as proof of permissions. Unrecognized output is treated as inconclusive; application launches fail closed. Check the actual policy rather than changing sudoers just to make the check pass:
+
+```bash
+sudo -l -U aiuser
+```
+
+### Interactive process suspended (`Stopped`)
+
+The launcher keeps a waiting parent shell instead of replacing it with sudo, and sends diagnostic/probe stdin to `/dev/null`. It preserves the foreground terminal for the final application. The `use_pty` policy is not disabled and there are no `setsid` or forced backgrounding workarounds. This is a compatibility adjustment, **not a verified fix on every sudo implementation or terminal**.
+
+If the problem remains:
+
+```bash
+jobs -l
+ps -u aiuser -o pid,ppid,pgid,tpgid,sid,tty,stat,args
+sudo --version | head -n 5
+readlink -f /usr/bin/sudo
+ai run bash
+```
+
+Compare with a plain `sudo -iu aiuser` session. Do not remove `use_pty`, loosen permissions, or add sudo rights for the agent. Resolve or terminate old stopped jobs deliberately before retrying. Terminal emulators can process control sequences from their children; a PTY alone does not eliminate clipboard/terminal risks.
+
+### Desktop or Foot unavailable
+
+Install the missing dependency named by the launcher. If Weston starts but fails to become ready, inspect `ai logs`. Do not broaden the ACL of the primary user's runtime directory or use `xhost +`. Foot warnings about optional Wayland extensions are generally not fatal. Closing Weston disconnects its clients; it is expected for the nested terminal and its child to close. Native Wayland support and GPU access depend on the application/driver stack. XWayland and host audio sockets are deliberately not provided.
+
+## Updating settings, rollback and removal
+
+For configuration changes, stop Weston, edit the source `ai.conf`, and re-run the installer. Keep the source files under the private primary-user account. Do not change the agent UID, runtime paths or service name in only one of the installed components. A coordinated reinstall updates the data file and tmpfiles rule together. Reopen Bash or source the generated completion after upgrading.
+
+To roll back, stop the current managed Weston and close agent applications. Inspect backups:
+
+```bash
+find ~/.local/bin ~/.config/ai ~/.local/share/bash-completion/completions \
+    /etc/tmpfiles.d /etc/ai-launcher -maxdepth 1 -name '*backup-*' -ls
+```
+
+Restore the matching set of backup files from the same installation stamp, including the system tmpfiles rule (requires sudo). When rolling back to an earlier release without appearance assets, remove only the two verified `/etc/ai-launcher/foot.ini` and `/etc/ai-launcher/wallpaper.png` files if they did not exist before; leave backups intact. When rolling back to v2, remove the v3 `ai.conf` and generated completion if they did not exist before. Inspect the restored rule and runtime directories before applying it; reboot with the restored rule when necessary. Never apply an unrelated backup or silently change user permissions to make a rollback succeed.
+
+### Uninstall (recommended)
+
+Use `uninstall.sh` from the trusted v3 package, kept under the primary user's private home. It imports the validation functions from the adjacent `ai` source file; keep the two files together. Do not run it with sudo. The installed `~/.config/ai/ai.conf`, not the source checkout's configuration, determines the account, service and runtime paths.
+
+Close other `ai` launcher/installer commands before uninstalling; do not start them concurrently. Save any work in GUI applications. The following commands are executed from the extracted package directory:
+
+```bash
+bash uninstall.sh --dry-run
+bash uninstall.sh
+```
+
+The dry run lists the exact operations and does not stop a service, acquire/create a lock, call sudo or change files. The actual uninstall asks for confirmation (default: no), authenticates via sudo only if the fixed system rule or shared appearance files need deletion, and stops the configured transient Weston service if active and identifiable as this launcher's service. An existing desktop lock is acquired non-blockingly to avoid overlapping an in-progress start or stop.
+
+It removes only these installed files, if present:
+
+```text
+~/.local/bin/ai
+~/.config/ai/weston.ini
+~/.local/share/bash-completion/completions/ai
+/etc/ai-launcher/foot.ini
+/etc/ai-launcher/wallpaper.png
+/etc/tmpfiles.d/ai-desktop.conf
+~/.config/ai/ai.conf                 # removed last
+```
+
+The system rule must be a regular, root-owned, non-group/world-writable file whose directives match the installed configuration, including the numeric account IDs. Local directories and files are checked for ownership, writable permission bits and symlinks. The uninstaller refuses an unexpected rule, unsafe path, unrelated active user service or unmanaged/stale socket rather than guessing or removing it. Local files are identified by their known installation paths and ownership, not by a cryptographic installation manifest; review the removal plan if you have repurposed those paths.
+
+No recursive deletion or `systemd-tmpfiles --remove` is performed. Runtime directories and the existing `desktop.lock` are deliberately retained: removing a live runtime directory or replacing a lock inode can interfere with running applications or another process. Empty parent directories (including `/etc/ai-launcher/`) and backups are also preserved. The agent's normal Foot configuration and any older host-local appearance images are not touched. The account, Codex credentials and history, workspace, home ACLs, packages, sudoers, groups and network settings are not changed. `ai stop`/uninstallation can disconnect GUI applications, but neither terminates all agent processes. After exiting other agent applications, reboot if you want the old temporary runtime objects to disappear.
+
+The installed config is removed last, so a partially completed removal can normally be retried using the same command. If every managed file is already absent, a repeated invocation succeeds without changes. If the installed config is missing while other managed files remain, or the configured account has been deleted/re-created, restore the matching configuration/identity or use the manual recovery below; the script does not infer settings from the source checkout.
+
+The current interactive Bash may retain an already loaded completion function. Clear it after removal or open a new terminal:
+
+```bash
+complete -r ai 2>/dev/null || true
+```
+
+### Manual recovery / legacy versions
+
+If automatic removal refuses an unexpected installation, inspect it before doing anything manually. Read the installed `ai.conf`, the system tmpfiles rule and the user service; use the actual configured unit and paths, not the example defaults:
+
+```bash
+cat ~/.config/ai/ai.conf
+cat /etc/tmpfiles.d/ai-desktop.conf
+systemctl --user show ai-weston.service -p ActiveState -p Transient -p ExecStart
+```
+
+Stop the launcher-managed Weston using `ai stop` or `systemctl --user stop ai-weston.service` **only after verifying its identity** (substitute the configured unit if different). Close manually started Weston windows. If a socket remains, inspect it or reboot after closing clients; do not blindly remove sockets or recursive runtime directories. After verifying that the files belong to this installation, remove the fixed paths as the primary user, with the configuration last:
+
+```bash
+sudo rm -f -- /etc/ai-launcher/foot.ini /etc/ai-launcher/wallpaper.png
+sudo rm -f -- /etc/tmpfiles.d/ai-desktop.conf
+rm -f -- ~/.local/bin/ai ~/.config/ai/weston.ini
+rm -f -- ~/.local/share/bash-completion/completions/ai
+rm -f -- ~/.config/ai/ai.conf
+complete -r ai 2>/dev/null || true
+```
+
+For old pre-v3 tools, inspect the legacy files `~/.local/bin/ai-run`, `~/.local/bin/ai-desktop` and `~/.local/bin/ai-desktop-stop` and remove only those confirmed to belong to the old launcher. They are not removed automatically. Inspect backup files separately; keep or remove them as desired. Any earlier manual ACL grants outside the dedicated runtime directories must be reviewed separately.
+
+## Security boundaries and limitations
+
+- Only the primary user controls the installed scripts and configuration. The launcher does not elevate the agent to root. The default environment is an explicit allowlist (`env -i`); no primary display, user D-Bus, SSH agent or personal runtime is passed to the agent.
+- Weston remains a host-user process receiving untrusted client messages. The disabled panel and XWayland reduce the exposed interface but do not provide a security boundary equivalent to a VM. Native GPU and kernel attack surfaces are shared.
+- Network access, local services, clipboard protocols, terminal controls, agent-held tokens and the harness's internal sandbox are not comprehensively audited or restricted. Existing processes, credentials and historical data under the agent UID remain accessible to that UID. The launcher cannot guarantee that a shared project is safe to execute under the host account.
+- No automatic user creation, group changes, ACL repair on existing directories, package installation, process killing across all agent sessions, Codex migration or firewall management is implemented.
+- The fixed sudo policy parser is intentionally conservative. A different sudo implementation/local policy may require inspection before it can be supported. Do not bypass isolation checks to force a launch.
+
+## Validation of the base v3 and this appearance update
+
+Bash syntax, static completion, configuration parsing, portable account/path discovery, headless installation and upgrades, actual tmpfiles-created directory ACLs, cross-UID launch, argument handling, physical workspace selection, refusal of a sudo-enabled agent, and a foreground PTY probe were exercised in a Debian test environment. The Codex executable was a test stub. The environment had libacl but no `getfacl` package, so an ACL-reading test adapter was used. Weston/Foot, GPU rendering, actual Codex interaction and the previously observed `Stopped` behavior on the target laptop require real-machine testing. The package contains no machine-specific personal account names or project paths.
+
+The added uninstaller was tested in the Debian environment with temporary real Linux accounts, a matching root-owned tmpfiles rule and restricted sudo permission for deleting that rule. Tests covered custom installed settings, read-only preview, cancellation, partial removal, repeat invocation, rejection of a mismatched rule, symlink and busy lock, and preservation of backups and workspace data. Active-service detection, refusal of a foreign unit and stopping a matching unit were exercised with a simulated systemd user manager, not a real Weston session.
+
+The appearance update is deliberately limited to copying static files and passing the explicit Foot configuration path. Bash syntax, the configuration/asset consistency, argument forwarding and appearance copy/removal paths were checked separately. Live Weston/Foot rendering, the visual result and full install/uninstall on the target machine remain to be verified.
+
+Reference documentation: local `man sudo`, `man sudoers`, `man systemd-run`, `man tmpfiles.d`, `man getfacl`, `man setfacl`, `man bash`, `man weston`, `man foot`. See also the [systemd-run manual](https://www.freedesktop.org/software/systemd/man/latest/systemd-run.html) and [sudo project documentation](https://www.sudo.ws/docs/).
