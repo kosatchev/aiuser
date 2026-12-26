@@ -3,10 +3,10 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 ROOT=$PWD
-for script in ai install.sh uninstall.sh; do bash -n "$script"; done
-./ai completion bash | bash -n
-[[ $(./ai version) == 'ai 0.3.0' ]]
-source "$ROOT/ai"
+for script in aiuser install.sh uninstall.sh; do bash -n "$script"; done
+./aiuser completion bash | bash -n
+[[ $(./aiuser version) == 'aiuser 0.4.0' ]]
+source "$ROOT/aiuser"
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 reject() {
@@ -36,9 +36,9 @@ id() {
 }
 reject privileged_groups
 account_home() { echo /home/testagent; }
-load_config "$ROOT/ai.conf"
+load_config "$ROOT/aiuser.conf"
 [[ $NO_NEW_PRIVS == yes && $RESOURCE_LIMITS == no ]]
-head -n 13 ai.conf > "$tmp/v3"
+head -n 13 aiuser.conf > "$tmp/v3"
 load_config "$tmp/v3"
 [[ $NO_NEW_PRIVS == yes ]]
 for invalid in CONFIG_VERSION=5 NO_NEW_PRIVS=maybe CPU_QUOTA=-1 MEMORY_MAX=1G TASKS_MAX=0 RESOURCE_LIMITS=1 'MEMORY_HIGH=$(id)' AGENT_USER=root; do
@@ -46,7 +46,7 @@ for invalid in CONFIG_VERSION=5 NO_NEW_PRIVS=maybe CPU_QUOTA=-1 MEMORY_MAX=1G TA
     echo "$invalid" >> "$tmp/bad"
     reject load_config "$tmp/bad"
 done
-UNIT=ai-test.service CONFIG=/tmp/test.ini SOCKET=/run/ai-test/socket
+UNIT=aiuser-test.service CONFIG=/tmp/test.ini SOCKET=/run/aiuser-test/socket
 systemctl() { echo no; }
 reject verify_weston
 systemctl() {
@@ -54,14 +54,14 @@ systemctl() {
     else echo "path=/usr/bin/env ; /usr/bin/weston --config=$CONFIG --socket=$SOCKET --width=1"; fi
 }
 verify_weston
-COMP_WORDS=(ai run --no-nnp codex -C dir resume --l)
+COMP_WORDS=(aiuser run --no-nnp codex -C dir resume --l)
 COMP_CWORD=7
-_ai_completion
+_aiuser_completion
 [[ ${COMPREPLY[*]} == --last ]]
 # Exercise actual option parsing and argv construction without launching sudo.
 init_host() { HOME_HOST=$tmp; }
-mkdir -p "$tmp/.config/ai"
-cp ai.conf "$tmp/.config/ai/"
+mkdir -p "$tmp/.config/aiuser"
+cp aiuser.conf "$tmp/.config/aiuser/"
 check_isolation() { :; }
 check_application() { :; }
 require_deps() { :; }

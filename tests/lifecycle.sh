@@ -7,12 +7,13 @@ fixture=$(mktemp -d)
 trap 'rm -rf -- "$fixture"' EXIT
 unset DISPLAY WAYLAND_DISPLAY XDG_RUNTIME_DIR
 export HOME=$fixture/host
+export PATH=$HOME/.local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 src=$HOME/source
 mkdir -p "$src" "$fixture/agent/workspace" "$fixture/etc/tmpfiles.d" "$fixture/run"
-cp ai ai.conf *.sh migration.py *.ini wallpaper.png ai-desktop.conf.in "$src/"
+cp aiuser aiuser.conf *.sh migration.py *.ini wallpaper.png aiuser-desktop.conf.in "$src/"
 cd "$src"
 chmod go-w ./*
-sed -i "s|/etc|$fixture/etc|g; s|/run/|$fixture/run/|g; s|/run |$fixture/run |g; s|/run)|$fixture/run)|g" ai ai.conf install.sh uninstall.sh
+sed -i "s|/etc|$fixture/etc|g; s|/run/|$fixture/run/|g; s|/run |$fixture/run |g; s|/run)|$fixture/run)|g" aiuser aiuser.conf install.sh uninstall.sh
 cat > "$fixture/mocks" <<'MOCK'
 account_home() { if [[ $1 == aiuser ]]; then echo "$HOME/../agent" | xargs realpath; else echo "$HOME"; fi; }
 id() {
@@ -51,7 +52,7 @@ sudo() {
     case "$1" in
         -v|systemd-tmpfiles) return 0 ;;
         install) shift; [[ $1 != -d ]] || shift; shift 4
-            if [[ ${!#} == */ai-launcher ]]; then command install -d "$@"; else command install "$@"; fi ;;
+            if [[ ${!#} == */aiuser-launcher ]]; then command install -d "$@"; else command install "$@"; fi ;;
         cp|test|rm) "$@" ;;
         --) shift; "$@" ;;
         *) return 1 ;;
@@ -62,20 +63,39 @@ install() {
     command install "$@"
 }
 MOCK
-sed -i "/^# Sourcing from/i source $fixture/mocks" ai
-./ai doctor --preinstall > "$fixture/preflight.log" || { cat "$fixture/preflight.log"; exit 1; }
-./ai install
-bin=$HOME/.local/bin/ai
-config=$HOME/.config/ai/ai.conf
+sed -i "/^# Sourcing from/i source $fixture/mocks" aiuser
+./aiuser doctor --preinstall > "$fixture/preflight.log" || { cat "$fixture/preflight.log"; exit 1; }
+./aiuser install
+bin=$HOME/.local/bin/aiuser
+config=$HOME/.config/aiuser/aiuser.conf
+shortcut=$HOME/.local/bin/ai
+completion=$HOME/.local/share/bash-completion/completions/ai
+[[ -L $shortcut && -L $completion && $shortcut -ef $bin ]]
+[[ $(ai version) == "$("$bin" version)" ]]
+source "$completion"
+complete -p ai | grep -q _aiuser_completion
 echo '# custom' >> "$config"
-echo '# new build' >> ai
+echo '# new build' >> aiuser
 if BREAK_UPDATE=yes "$bin" update --from "$src"; then exit 1; fi
 if grep -q 'new build' "$bin"; then exit 1; fi
 "$bin" update --from "$src"
 grep -q 'new build' "$bin"
 grep -q 'custom' "$config"
 "$bin" uninstall --dry-run
-[[ -f $config ]]
+[[ -f $config && -L $shortcut ]]
 "$bin" uninstall <<< yes
-[[ ! -e $config && ! -e $bin && ! -e $fixture/etc/tmpfiles.d/ai-desktop.conf ]]
+[[ ! -e $config && ! -e $bin && ! -e $fixture/etc/tmpfiles.d/aiuser-desktop.conf ]]
+[[ ! -L $shortcut && ! -L $completion ]]
+# A pre-existing executable elsewhere in PATH must not be shadowed.
+mkdir "$fixture/other"
+cp /bin/true "$fixture/other/ai"
+PATH="$fixture/other:$PATH" ./aiuser install
+[[ ! -L $shortcut && ! -L $completion ]]
+# Existing files, including unrelated symlinks, survive updates and removal.
+ln -s "$fixture/other/ai" "$shortcut"
+echo 'personal completion' > "$completion"
+"$bin" update --from "$src"
+"$bin" uninstall <<< yes
+[[ $shortcut -ef $fixture/other/ai ]]
+grep -q 'personal completion' "$completion"
 echo 'Lifecycle checks passed'
