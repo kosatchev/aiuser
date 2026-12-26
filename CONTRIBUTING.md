@@ -8,7 +8,7 @@ On Debian or Ubuntu install Bash, Git, Python 3, ACL tools, util-linux and Shell
 
 ```bash
 bash scripts/test.sh
-shellcheck --severity=error aiuser install.sh uninstall.sh scripts/*.sh tests/*.sh
+shellcheck --severity=warning aiuser install.sh uninstall.sh scripts/*.sh tests/*.sh
 git diff --check
 ```
 

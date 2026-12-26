@@ -72,6 +72,8 @@ shortcut=$HOME/.local/bin/ai
 completion=$HOME/.local/share/bash-completion/completions/ai
 [[ -L $shortcut && -L $completion && $shortcut -ef $bin ]]
 [[ $(ai version) == "$("$bin" version)" ]]
+# Generated dynamically from the fixture launcher.
+# shellcheck source=/dev/null
 source "$completion"
 complete -p ai | grep -q _aiuser_completion
 echo '# custom' >> "$config"

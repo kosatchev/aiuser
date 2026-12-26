@@ -91,7 +91,7 @@ TMP=$(mktemp -d "$HOME_HOST/.aiuser-install.XXXXXXXX")
 # Record a destination only after its backup succeeds, before overwriting it.
 changed=() backups=() privileged=()
 remember() {
-    local path=$1 backup= root=$2
+    local path=$1 backup='' root=$2
     local -a prefix=()
     [[ "$root" != yes ]] || prefix=(sudo)
     if [[ -e "$path" ]]; then

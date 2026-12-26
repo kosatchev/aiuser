@@ -24,6 +24,7 @@ done
 cd "$HOME"
 # Use the same trusted parser as the installer. Never source installed aiuser.conf
 # or execute the installed launcher, which may be incomplete or damaged.
+# shellcheck source=aiuser
 source "$LAUNCHER"
 fail() { printf 'uninstall-aiuser: %s\n' "$*" >&2; exit 1; }
 init_host

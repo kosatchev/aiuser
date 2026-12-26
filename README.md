@@ -12,7 +12,19 @@ ai desktop --terminal
 
 `ai` is a case-sensitive shortcut to `aiuser`. Existing programs called `ai` are preserved.
 
-## Before installing
+## Install from a release
+
+Download the archive and its matching `.sha256` file from [GitHub Releases](https://github.com/kosatchev/aiuser/releases). In a trusted directory under your home, verify the download and extract it.
+
+```bash
+sha256sum --check aiuser-0.5.0.tar.gz.sha256 &&
+tar -xzf aiuser-0.5.0.tar.gz &&
+cd aiuser-0.5.0
+```
+
+For an existing AIUser installation, stop Weston and run `aiuser update --from "$PWD"` from the extracted directory. The update preserves the installed `aiuser.conf`. Run `aiuser doctor` afterwards.
+
+## First installation
 
 Use a systemd-based Debian, Ubuntu or Linux Mint host. Run the launcher from your regular account. Keep the checkout in a trusted directory under your home. The host home must have mode 0700 or 0750 and exclude the agent. Review the [account setup](docs/setup.md) first.
 

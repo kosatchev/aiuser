@@ -5,7 +5,7 @@ cd "$(dirname "$0")/.."
 ROOT=$PWD
 for script in aiuser install.sh uninstall.sh; do bash -n "$script"; done
 ./aiuser completion bash | bash -n
-[[ $(./aiuser version) == 'aiuser 0.4.0' ]]
+[[ $(./aiuser version) == 'aiuser 0.5.0' ]]
 source "$ROOT/aiuser"
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
@@ -40,6 +40,9 @@ account_home() { echo /home/testagent; }
 install -m 0600 "$ROOT/aiuser.conf" "$tmp/default.conf"
 load_config "$tmp/default.conf"
 [[ $NO_NEW_PRIVS == yes && $RESOURCE_LIMITS == no ]]
+( MEMORY_HIGH=1024M MEMORY_MAX=1G; validate_limits )
+( MEMORY_HIGH=1024K MEMORY_MAX=1M; validate_limits )
+( MEMORY_HIGH=1025M MEMORY_MAX=1G; reject validate_limits )
 head -n 13 aiuser.conf > "$tmp/v3"
 load_config "$tmp/v3"
 [[ $NO_NEW_PRIVS == yes ]]
