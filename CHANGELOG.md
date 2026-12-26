@@ -1,5 +1,29 @@
 # AIUser changelog
 
+## 0.5.0
+
+AIUser now publishes a tested source archive and SHA-256 checksum for each release. The existing installation commands and configuration format are unchanged.
+
+- GitHub Actions checks the launcher with ShellCheck and runs the test suite before packaging.
+- The release build verifies both command names, executable permissions and Bash completion. It tests installation, updates, rollback and removal from the unpacked archive.
+- Builds use only the tagged files and must reproduce the same archive twice. Release notes come from this changelog.
+
+### Installation
+
+Download both assets into a trusted directory in your home. With the dedicated account and workspace ready, run
+
+```bash
+sha256sum --check aiuser-0.5.0.tar.gz.sha256 &&
+tar -xzf aiuser-0.5.0.tar.gz &&
+cd aiuser-0.5.0 &&
+./ai doctor --preinstall &&
+./ai install
+```
+
+### Upgrade from 0.4.0
+
+Verify and extract the archive as above. From the extracted directory, run `aiuser stop`, `aiuser update --from "$PWD"` and `aiuser doctor`. The update keeps the installed configuration.
+
 ## 0.4.0
 
 - Introduced the `aiuser` launcher and lowercase `ai` symlink with Bash completion.

@@ -8,7 +8,7 @@ On Debian or Ubuntu install Bash, Git, Python 3, ACL tools, util-linux and Shell
 
 ```bash
 bash scripts/test.sh
-shellcheck --severity=error aiuser install.sh uninstall.sh scripts/*.sh tests/*.sh
+shellcheck --severity=warning aiuser install.sh uninstall.sh scripts/*.sh tests/*.sh
 git diff --check
 ```
 
@@ -16,8 +16,18 @@ The test suite covers command parsing, metadata and ACL scanning, symlink confli
 
 ## Release
 
-1. Choose a semantic version. Update the version command, its test and CHANGELOG.md. The configuration schema is versioned independently.
-2. Run the checks and review the diff. Merge into main.
-3. Tag the reviewed commit with an annotated `vX.Y.Z` tag. Never move a published tag.
-4. Run `bash scripts/package.sh`. Verify with `(cd dist && sha256sum -c *.sha256)`. Extract into a clean directory and compare both version commands.
-5. The GitHub workflow runs on pull requests, main and version tags. Tag builds upload an archive and checksum as CI artifacts. Publishing a public release is a separate maintainer action.
+1. Set the version in the launcher and its test, update both quick starts and run the checks above. The configuration schema is versioned independently.
+2. Add one `## X.Y.Z` section to CHANGELOG.md. Its body becomes the release notes. Merge into main.
+3. Tag the reviewed commit with an annotated tag. Never move a published tag.
+4. Build and verify the tag locally. The package check reproduces the build, compares bytes and exercises the extracted installer in a temporary fixture.
+
+```bash
+tag=v$(./aiuser version | cut -d' ' -f2)
+git tag -a "$tag" -m "AIUser $tag"
+bash scripts/package.sh "$tag"
+bash tests/release.sh "$tag"
+git push origin main
+git push origin "refs/tags/$tag"
+```
+
+GitHub Actions runs ShellCheck and tests on pull requests and main. A version tag also builds a gzip archive from the tagged commit, checks the SHA-256 digest and tests installation from the unpacked files. The publish job runs only on tag pushes to `kosatchev/aiuser`. It downloads the tested artifact, verifies it again and publishes the archive and checksum with the release notes. Check the workflow result and compare the published archive digest with the local build.
