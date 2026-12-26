@@ -1,5 +1,5 @@
 #!/bin/bash
-# Local launcher (v2 refactor). No sudoers or directory ACL repair at runtime.
+# Local launcher v4. No sudoers or directory ACL repair at runtime.
 set -euo pipefail
 umask 077
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
@@ -12,16 +12,19 @@ WALLPAPER="$APPEARANCE_DIR/wallpaper.png"
 fail() { printf 'ai: %s\n' "$*" >&2; exit 1; }
 help_text() {
     cat <<'HELP'
-Usage: ai run [--nnp] [--dbus] [--] [COMMAND [ARGS...]]
-       ai desktop [--terminal] [--nnp] [--dbus] [--] [COMMAND [ARGS...]]
+Usage: ai run [--nnp|--no-nnp] [LIMITS] [--dbus] [--] [COMMAND [ARGS...]]
+       ai desktop [--terminal] [--nnp|--no-nnp] [LIMITS] [--dbus] [--] [COMMAND [ARGS...]]
        ai stop | ai status | ai doctor | ai logs [-f] | ai help
-       ai completion bash
+       ai doctor [--preinstall | --export FILE | --migration [FILE]]
+       ai install | ai update --from DIRECTORY | ai uninstall [--dry-run]
+       ai completion bash | ai version
+LIMITS: --limits or --memory=8G --memory-high=6G --cpu=400% --tasks=512
 
 run:     run as the configured agent, without passing a display; default: interactive Bash.
 desktop: start/reuse Weston; no command = desktop only.
          Commands run as the configured agent in the current terminal by default.
 --terminal: open a foot terminal inside Weston (default command: Bash).
---nnp:      optional no_new_privs for the application and its descendants.
+--nnp:      enable no_new_privs (default). --no-nnp disables the launcher flag.
 --dbus:     optional isolated D-Bus session for the application.
 Direct `codex` invocations receive --no-daemon unless already first.
 The physical current directory is retained inside workspace; otherwise use
@@ -41,7 +44,9 @@ init_host() {
     HOME_HOST=$(account_home "$HOST") || fail 'Cannot resolve host home.'
     HOST_GID=$(id -g)
     [[ "$HOME" == "$HOME_HOST" ]] || fail 'HOME differs from the account database.'
-    private_dir "$HOME_HOST" "$HOST_UID" || fail 'Host home must be a private physical directory (0700).'
+    if [[ ${1:-} != diagnose ]]; then
+        host_home_ok || fail 'Host home must be owner-controlled (0700 or 0750).'
+    fi
     HOST_RUNTIME="/run/user/$HOST_UID"
     CONFIG="$HOME_HOST/.config/ai/weston.ini"
     STATE="$HOME_HOST/.local/state/ai"
@@ -66,6 +71,7 @@ relative_path() {
 load_config() {
     local file="$1" line key value n=0
     local -A seen=()
+    NO_NEW_PRIVS=yes RESOURCE_LIMITS=no MEMORY_MAX=8G MEMORY_HIGH=6G CPU_QUOTA=400% TASKS_MAX=512
     trusted_file "$file" || fail "Missing/unsafe configuration: $file"
     while IFS= read -r line || [[ -n "$line" ]]; do
         n=$((n+1))
@@ -75,6 +81,11 @@ load_config() {
         [[ ! ${seen[$key]+yes} ]] || fail "Duplicate configuration key: $key"
         seen[$key]=1
         case "$key" in
+            CONFIG_VERSION) [[ "$value" == 4 ]] || fail 'Unsupported CONFIG_VERSION.' ;;
+            NO_NEW_PRIVS|RESOURCE_LIMITS)
+                [[ "$value" == yes || "$value" == no ]] || fail "Invalid $key."
+                printf -v "$key" %s "$value" ;;
+            MEMORY_MAX|MEMORY_HIGH|CPU_QUOTA|TASKS_MAX) printf -v "$key" %s "$value" ;;
             AGENT_USER) AGENT=$value ;;
             WORKSPACE) WORKSPACE_REL=$value ;;
             CODEX_PATH) CODEX_REL=$value ;;
@@ -98,6 +109,7 @@ load_config() {
     [[ "$SOCKET_NAME" =~ ^wayland-[a-zA-Z0-9_-]+$ && "$UNIT" =~ ^ai-[a-zA-Z0-9_-]+\.service$ ]] || fail 'Invalid SOCKET_NAME or WESTON_UNIT.'
     SOCKET="$SOCKET_DIR/$SOCKET_NAME"
     (( ${#SOCKET} < 108 )) || fail 'Wayland socket path is too long.'
+    validate_limits
     AGENT_UID=$(id -u "$AGENT") || fail 'Missing agent account.'
     AGENT_GID=$(id -g "$AGENT") || fail 'Missing agent primary group.'
     [[ "$AGENT_UID" != 0 && "$AGENT_UID" != "$HOST_UID" ]] || fail 'Agent must have a distinct non-root UID.'
@@ -158,17 +170,32 @@ check_account_access() {
     local path
     for path in "$HOME_HOST" "$HOST_RUNTIME"; do
         [[ -d "$path" ]] || continue
-        agent_check /bin/bash --noprofile --norc -c '[[ ! -x "$1" && ! -r "$1" ]]' check "$path" || fail "Agent can access $path or access check failed. Run ai doctor."
+        agent_check /bin/bash --noprofile --norc -c '[[ ! -x "$1" && ! -r "$1" && ! -w "$1" ]]' check "$path" || fail "Agent can access $path or access check failed. Run ai doctor."
     done
     agent_check /bin/bash --noprofile --norc -c '[[ -r "$1" && -w "$1" && -x "$1" ]]' check "$WORKSPACE" || fail 'Agent workspace access check failed.'
 }
 
+host_home_ok() {
+    [[ -d "$HOME_HOST" && ! -L "$HOME_HOST" && -O "$HOME_HOST" &&
+       "$(realpath -e -- "$HOME_HOST")" == "$HOME_HOST" &&
+       "$(stat -c %a -- "$HOME_HOST")" =~ ^7[05]0$ ]]
+}
+verify_shared_home() {
+    host_home_ok || fail 'Unsafe host home.'
+    [[ "$(stat -c %a -- "$HOME_HOST")" == 700 ]] && return 0
+    sudo -v && agent_check /bin/bash --noprofile --norc -c \
+        '[[ ! -x "$1" && ! -r "$1" && ! -w "$1" ]]' check "$HOME_HOST" ||
+        fail 'Cannot establish that agent is excluded from host home.'
+}
 private_dir() {
     [[ -d "$1" && ! -L "$1" && "$(realpath -e -- "$1")" == "$1" ]] && [[ "$(stat -c '%u:%a' -- "$1")" == "$2:700" ]]
 }
 privileged_groups() {
-    local g
-    for g in $(id -nG "$AGENT"); do
+    local g names
+    names=$(id -nG "$AGENT") && [[ -n "$names" ]] || return 1
+    local -a memberships
+    read -ra memberships <<< "$names"
+    for g in "${memberships[@]}"; do
         case "$g" in
             root|sudo|wheel|docker|lxd|incus|incus-admin|disk|libvirt|libvirt-qemu|shadow|adm|input|kvm|systemd-journal|microk8s)
                 printf '%s\n' "$g" ;;
@@ -176,14 +203,19 @@ privileged_groups() {
     done
 }
 check_isolation() {
-    private_dir "$HOME_HOST" "$HOST_UID" || fail "$HOME_HOST must be private (0700). Run ai doctor."
+    host_home_ok || fail "$HOME_HOST must be owner-controlled (0700 or 0750). Run ai doctor."
     if [[ -e "$HOST_RUNTIME" || -L "$HOST_RUNTIME" ]]; then
         private_dir "$HOST_RUNTIME" "$HOST_UID" || fail "Unsafe host runtime: $HOST_RUNTIME. Run ai doctor."
     fi
-    [[ -z "$(privileged_groups)" ]] || fail 'Agent has a sensitive group. Run ai doctor.'
+    private_dir "$RUNTIME" "$AGENT_UID" || fail "Unsafe/missing agent runtime: $RUNTIME. Run ai doctor."
+    check_agent_policy
+}
+check_agent_policy() {
+    local groups
+    groups=$(privileged_groups) || fail 'Cannot determine agent groups.'
+    [[ -z "$groups" ]] || fail 'Agent has a sensitive group. Run ai doctor.'
     [[ -d "$WORKSPACE" && ! -L "$WORKSPACE" && "$(realpath -e -- "$WORKSPACE")" == "$WORKSPACE" ]] ||
         fail "Workspace missing, inaccessible or not a physical directory: $WORKSPACE"
-    private_dir "$RUNTIME" "$AGENT_UID" || fail "Unsafe/missing agent runtime: $RUNTIME. Run ai doctor."
     sudo -v || fail 'Cannot authenticate for isolation checks.'
     case "$(sudo_policy)" in
         denied) ;;
@@ -225,6 +257,7 @@ desktop_start() (
     systemctl --user show-environment >/dev/null 2>&1 || fail 'No systemd user manager.'
     lock_desktop
     if systemctl --user is-active --quiet "$UNIT"; then
+        verify_weston
         socket_ok && agent_probe "$SOCKET" || fail 'Existing Weston/socket failed validation; see ai doctor/logs.'
         return 0
     fi
@@ -272,8 +305,16 @@ desktop_start() (
     done
     fail 'Weston did not become ready. See ai logs.'
 )
+verify_weston() {
+    local cmd transient
+    transient=$(systemctl --user show -p Transient --value "$UNIT") || fail "Cannot inspect $UNIT."
+    cmd=$(systemctl --user show -p ExecStart --value "$UNIT") || fail "Cannot inspect $UNIT."
+    [[ "$transient" == yes && "$cmd" == *'path=/usr/bin/env ;'* &&
+       "$cmd" == *" /usr/bin/weston --config=$CONFIG --socket=$SOCKET "* ]] ||
+        fail "Refusing foreign service: $UNIT"
+}
 desktop_stop() (
-    private_dir "$HOME_HOST" "$HOST_UID" || fail "Host home is not private."
+    host_home_ok || fail "Host home is not private."
     if ! systemctl --user show-environment >/dev/null 2>&1; then
         [[ ! -e "$SOCKET" && ! -L "$SOCKET" ]] || fail "No systemd user manager but socket exists; inspect manually."
         echo "ai: no user manager; no managed desktop to stop."
@@ -282,6 +323,7 @@ desktop_stop() (
     lock_desktop
     # No pkill, no deletion of foreign sockets, no stopping agent processes.
     if systemctl --user is-active --quiet "$UNIT"; then
+        verify_weston
         systemctl --user stop "$UNIT"
     else
         printf 'ai: managed Weston not active.\n'
@@ -297,6 +339,21 @@ desktop_status() {
     if private_dir "$RUNTIME" "$AGENT_UID"; then echo 'Agent runtime: OK'; else echo 'Agent runtime: unexpected'; fi
 }
 
+limits_available() {
+    local controllers
+    [[ -d /run/systemd/system ]] && read -r controllers < /sys/fs/cgroup/cgroup.controllers &&
+        [[ " $controllers " == *' cpu '* && " $controllers " == *' memory '* && " $controllers " == *' pids '* ]]
+}
+validate_limits() {
+    [[ "$MEMORY_MAX" =~ ^[1-9][0-9]{0,8}[KMG]$ &&
+       "$MEMORY_HIGH" =~ ^(infinity|[1-9][0-9]{0,8}[KMG])$ &&
+       "$CPU_QUOTA" =~ ^[1-9][0-9]{0,5}%$ &&
+       "$TASKS_MAX" =~ ^[1-9][0-9]{0,8}$ ]] || fail 'Invalid resource limit. See ai help.'
+    if [[ "$MEMORY_HIGH" != infinity ]]; then
+        local K=1 M=1024 G=1048576 high=${MEMORY_HIGH: -1} max=${MEMORY_MAX: -1}
+        (( ${MEMORY_HIGH%?} * high <= ${MEMORY_MAX%?} * max )) || fail 'MEMORY_HIGH exceeds MEMORY_MAX.'
+    fi
+}
 run_agent() {
     local mode="$1" terminal="$2" dbus="$3" nnp="$4"; shift 4
     local workdir; workdir=$(workdir_for_agent)
@@ -317,7 +374,16 @@ run_agent() {
     # We already left the untrusted cwd; only the target UID enters workspace.
     # Keep the launcher as a waiting parent instead of replacing it with sudo.
     # Preserve the foreground TTY; no setsid, backgrounding or sudoers changes.
-    sudo -u "$AGENT" -H -- /usr/bin/env -i "${clean[@]}" \
+    local -a launch=(sudo -u "$AGENT" -H --)
+    if [[ "$RESOURCE_LIMITS" == yes ]]; then
+        # The system manager places setpriv in a scope before dropping privileges.
+        # No agent-controlled executable runs until after the UID/GID change.
+        launch=(sudo -- /usr/bin/systemd-run --scope --quiet --collect
+            "--property=MemoryMax=$MEMORY_MAX" "--property=MemoryHigh=$MEMORY_HIGH"
+            "--property=CPUQuota=$CPU_QUOTA" "--property=TasksMax=$TASKS_MAX"
+            -- /usr/bin/setpriv "--reuid=$AGENT_UID" "--regid=$AGENT_GID" --init-groups --)
+    fi
+    "${launch[@]}" /usr/bin/env -i "${clean[@]}" \
         /bin/bash --noprofile --norc -c 'cd -- "$1" || exit 1; shift; exec "$@"' ai-agent "$workdir" "$@"
 }
 
@@ -345,9 +411,9 @@ _ai_completion() {
 
     COMPREPLY=()
 
-    # Complete directories after working directory options.
-    case "$prev" in
-        -C|--cd)
+    # Complete paths only for update or Codex.
+    case "$mode:$prev" in
+        update:--from)
             compopt +o default -o filenames
             mapfile -t COMPREPLY < <(
                 compgen -d -- "$cur"
@@ -358,7 +424,7 @@ _ai_completion() {
 
     # Complete main commands.
     if (( COMP_CWORD == 1 )); then
-        words='run desktop stop status logs doctor help completion'
+        words='run desktop stop status logs doctor help completion install uninstall update version'
     else
         case "$mode" in
             run|desktop)
@@ -370,7 +436,7 @@ _ai_completion() {
                                     endopts=yes
                                     continue
                                     ;;
-                                --nnp|--dbus|--terminal)
+                                --nnp|--no-nnp|--dbus|--terminal|--limits|--memory=*|--memory-high=*|--cpu=*|--tasks=*)
                                     continue
                                     ;;
                             esac
@@ -399,13 +465,18 @@ _ai_completion() {
                         words+=' godot blender code'
 
                     if [[ "$endopts" == no ]]; then
-                        words+=' --nnp --dbus --'
+                        words+=' --nnp --no-nnp --limits --memory= --memory-high= --cpu= --tasks= --dbus --'
 
                         [[ "$mode" != desktop ]] ||
                             words+=' --terminal'
                     fi
 
                 elif [[ "${app##*/}" == codex ]]; then
+                    if [[ "$prev" == -C || "$prev" == --cd ]]; then
+                        compopt +o default -o filenames
+                        mapfile -t COMPREPLY < <(compgen -d -- "$cur")
+                        return
+                    fi
                     case "$sub" in
                         '')
                             words='resume fork exec login -C --cd --help --version'
@@ -420,6 +491,9 @@ _ai_completion() {
                 fi
                 ;;
 
+            doctor) [[ "$COMP_CWORD" != 2 ]] || words='--preinstall --migration --export' ;;
+            uninstall) [[ "$COMP_CWORD" != 2 ]] || words='--dry-run' ;;
+            update) [[ "$COMP_CWORD" != 2 ]] || words='--from' ;;
             logs)
                 [[ "$COMP_CWORD" != 2 ]] || words='-f'
                 ;;
@@ -444,6 +518,10 @@ cmd_completion() {
 }
 
 doctor() {
+    local pre=$1
+    [[ "$pre" != yes ]] || CORE_DEPS+=(systemd-tmpfiles)
+    [[ "$NO_NEW_PRIVS" != yes && "$RESOURCE_LIMITS" != yes ]] || CORE_DEPS+=(setpriv)
+    [[ "$RESOURCE_LIMITS" != yes ]] || CORE_DEPS+=(systemd-run)
     local failures=0 warnings=0 missing_core=0 missing_optional=0 unknown=0
     local desktop_ready=yes foot_ready=no codex_ready=no auth=no groups result path dep policy
     pass() { printf '[OK]      %s\n' "$*"; }
@@ -459,6 +537,9 @@ doctor() {
             missing_core=$((missing_core+1))
         fi
     done
+    if [[ "$RESOURCE_LIMITS" == yes ]]; then
+        limits_available && pass 'Systemd and cgroup v2 controllers' || bad 'Limits require systemd and cgroup v2 cpu, memory, pids.'
+    fi
     printf '\nDesktop dependencies\n'
     for dep in "${DESKTOP_DEPS[@]}"; do
         if has_dep "$dep"; then pass "$dep"; else
@@ -472,9 +553,13 @@ doctor() {
     done
     if [[ -r /usr/share/bash-completion/bash_completion || -r /etc/bash_completion ]]; then pass 'bash-completion (automatic loading)'
     else missing 'bash-completion (automatic loading; explicit source still works)'; fi
+    if [[ "$pre" == yes ]]; then
+        if ! (check_package_path "$BASE"); then bad 'Unsafe source directory.'; fi
+        (( package_errors == 0 )) || bad 'Incomplete or unsafe source package.'
+    fi
     if has_dep sudo && sudo -v; then auth=yes; fi
     if [[ "$auth" == yes ]]; then
-        if [[ "$foot_ready" == yes ]]; then
+        if [[ "$foot_ready" == yes && "$pre" != yes ]]; then
             if agent_check /usr/bin/test -r "$FOOT_CONFIG"; then pass "Foot configuration readable by $AGENT"
             else missing "Foot configuration: $FOOT_CONFIG (reinstall or inspect permissions)"; foot_ready=no; fi
         fi
@@ -483,11 +568,12 @@ doctor() {
         else warn 'Could not test Codex executable as the agent.'; fi
     else skip 'Codex executable check requires sudo authentication.'; fi
     printf '\nSecurity checks\n'
-    private_dir "$HOME_HOST" "$HOST_UID" && pass 'Host home 0700' || bad 'Host home is not private 0700.'
+    host_home_ok && pass 'Host home mode 0700/0750' || bad 'Unsafe host home.'
     if [[ -e "$HOST_RUNTIME" || -L "$HOST_RUNTIME" ]]; then
         private_dir "$HOST_RUNTIME" "$HOST_UID" && pass 'Host runtime 0700' || bad 'Host runtime is not private 0700.'
     else skip 'No host runtime (a graphical session is not required for run).'; desktop_ready=no; fi
-    private_dir "$RUNTIME" "$AGENT_UID" && pass 'Agent runtime 0700' || bad 'Agent runtime missing/unsafe.'
+    if [[ "$pre" == yes && ! -e "$RUNTIME" && ! -L "$RUNTIME" ]]; then skip 'Agent runtime created at install.'
+    else private_dir "$RUNTIME" "$AGENT_UID" || bad 'Agent runtime missing/unsafe.'; fi
     if [[ -n "${XDG_RUNTIME_DIR:-}" && "$XDG_RUNTIME_DIR" != "$HOST_RUNTIME" ]]; then
         warn 'Nonstandard host XDG_RUNTIME_DIR; inspect separately.'; desktop_ready=no
     fi
@@ -495,18 +581,22 @@ doctor() {
         pass 'Workspace is a physical directory accessible to the host'
     else bad 'Workspace missing/inaccessible or a symlink.'; fi
     if ! has_dep getfacl; then skip 'Socket ACL requires getfacl.'; desktop_ready=no
-    elif [[ ! -e "$SOCKET_DIR" && ! -L "$SOCKET_DIR" ]]; then warn 'Dedicated socket directory is absent.'; desktop_ready=no
+    elif [[ ! -e "$SOCKET_DIR" && ! -L "$SOCKET_DIR" ]]; then
+        if [[ "$pre" == yes ]]; then skip 'Socket directory created at install.'
+        else warn 'Dedicated socket directory is absent.'; desktop_ready=no; fi
     elif socket_dir_ok; then pass 'Dedicated directory ACL exactly matches policy'
     else bad 'Unexpected dedicated socket directory ACL.'; desktop_ready=no; fi
-    if trusted_file "$CONFIG"; then pass 'Weston configuration is host-owned and not group/other-writable'
+    if [[ "$pre" == yes ]]; then skip 'Using package Weston configuration.'
+    elif trusted_file "$CONFIG"; then pass 'Weston configuration is host-owned and not group/other-writable'
     else warn 'Weston configuration missing/unsafe.'; desktop_ready=no; fi
-    groups="$(privileged_groups)"
-    [[ -z "$groups" ]] && pass 'No listed sensitive groups' || bad "Sensitive group(s): $groups"
-    printf '          '; id "$AGENT"
+    if ! groups=$(privileged_groups); then bad 'Cannot determine agent groups.'
+    elif [[ -z "$groups" ]]; then pass 'No listed sensitive groups'
+    else bad "Sensitive group(s): $groups"; fi
+    printf '          '; id "$AGENT" || bad 'Cannot identify agent.'
     if [[ "$auth" == yes ]]; then
         for path in "$HOME_HOST" "$HOST_RUNTIME"; do
             [[ -d "$path" ]] || continue
-            if result=$(agent_check /bin/bash --noprofile --norc -c 'if [[ -x "$1" || -r "$1" ]]; then echo reachable; else echo blocked; fi' check "$path"); then
+            if result=$(agent_check /bin/bash --noprofile --norc -c 'if [[ -x "$1" || -r "$1" || -w "$1" ]]; then echo reachable; else echo blocked; fi' check "$path"); then
                 case "$result" in blocked) pass "Agent cannot traverse/list $path" ;; reachable) bad "Agent can access $path" ;; *) inconclusive "Unexpected probe result for $path" ;; esac
             else inconclusive "Could not test $path"; fi
         done
@@ -546,6 +636,13 @@ doctor() {
     local run_ready=yes
     if (( failures || missing_core || unknown )); then run_ready=no; fi
     ready() { if [[ "$1" == yes ]]; then printf '[READY]       %s\n' "$2"; else printf '[UNAVAILABLE] %s\n' "$2"; fi; }
+    if [[ "$pre" == yes ]]; then
+        ready "$run_ready" 'Headless installation prerequisites'
+        [[ "$run_ready" == yes ]] || desktop_ready=no
+        ready "$desktop_ready" 'Desktop session prerequisites'
+        [[ "$run_ready" == yes ]]
+        return
+    fi
     ready "$run_ready" 'ai run'
     if [[ "$run_ready" != yes ]]; then desktop_ready=no; fi
     ready "$desktop_ready" 'ai desktop'
@@ -558,9 +655,89 @@ doctor() {
     return 0
 }
 
+# Only execute scripts from a trusted checkout or the installed helper directory.
+check_package_path() {
+    local dir=$1 mode
+    [[ "$dir" == "$HOME_HOST"/* ]] || fail 'Keep the trusted package under your home.'
+    # A physical 0700 home already excludes all other UIDs.
+    [[ "$(stat -c %a -- "$HOME_HOST")" != 700 ]] || return 0
+    while [[ "$dir" != "$HOME_HOST" ]]; do
+        [[ -d "$dir" && -O "$dir" && ! -L "$dir" ]] || fail "Unsafe directory: $dir"
+        mode=$(stat -c %a -- "$dir")
+        (( (8#$mode & 022) == 0 )) || fail "Writable by group/others: $dir"
+        dir=${dir%/*}
+    done
+}
+manage() {
+    local action=$1 package=$BASE script=install.sh
+    shift
+    init_host
+    case "$action" in
+        install) (( $# == 0 )) || fail 'Usage: ./ai install' ;;
+        update)
+            [[ $# == 2 && "$1" == --from ]] || fail 'Usage: ai update --from DIRECTORY'
+            package=$(realpath -e -- "$2") || fail 'Missing update directory.'
+            set -- --update ;;
+        uninstall)
+            script=uninstall.sh
+            [[ "$BASE" != "$HOME_HOST/.local/bin" ]] || package=$HOME_HOST/.config/ai ;;
+    esac
+    check_package_path "$package"
+    trusted_file "$package/$script" || fail "Missing/unsafe $script. Use a trusted source package."
+    exec /bin/bash "$package/$script" "$@"
+}
+
+diagnose() {
+    local mode=${1:-installed} file= dir="$HOME_HOST/.config/ai" pre=no package_errors=0
+    case "$mode" in
+        installed) (( $# == 0 )) || fail 'Usage: ai doctor' ;;
+        --preinstall) (( $# == 1 )) || fail 'Usage: ./ai doctor --preinstall'; dir=$BASE; pre=yes ;;
+        --migration|--export)
+            if [[ "$BASE" != "$HOME_HOST/.local/bin" ]]; then dir=$BASE; fi
+            if [[ $# == 2 && -n "$2" ]]; then
+                file=$2
+                [[ "$file" == /* ]] || file="$CURRENT/$file"
+            elif [[ "$mode" != --migration || $# != 1 ]]; then fail 'Usage: ai doctor --export FILE | --migration [FILE]'; fi ;;
+        *) fail 'Usage: ai doctor [--preinstall | --export FILE | --migration [FILE]]' ;;
+    esac
+    if [[ "$pre" == yes ]]; then
+        local asset
+        for asset in ai install.sh uninstall.sh migration.py ai.conf foot.ini weston.ini wallpaper.png ai-desktop.conf.in; do
+            trusted_file "$dir/$asset" || { package_errors=1; printf '[FAIL] Missing or unsafe package file: %s\n' "$asset"; }
+        done
+    fi
+    if [[ "$pre" == yes ]] && ! (load_config "$dir/ai.conf"); then
+        printf '[FAIL] Cannot resolve package settings or agent. Checking dependencies only.\n'
+        local dep
+        for dep in "${CORE_DEPS[@]}" systemd-tmpfiles setpriv "${DESKTOP_DEPS[@]}"; do
+            has_dep "$dep" || printf '[MISSING] %s (%s)\n' "$dep" "$(package_hint "$dep")"
+        done
+        return 1
+    fi
+    load_config "$dir/ai.conf"
+    if [[ "$mode" == --migration || "$mode" == --export ]]; then
+        require_deps python3 getfacl sudo
+        trusted_file "$dir/migration.py" || fail 'Missing/unsafe migration helper.'
+        verify_shared_home
+        check_package_path "$dir"
+        sudo -v
+        local status=0
+        /usr/bin/python3 -I -S "$dir/migration.py" "$mode" "$file" "$AGENT" "$HOME_AGENT" "$WORKSPACE" "$CODEX" || status=$?
+        if [[ "$mode" == --migration ]]; then
+            (check_agent_policy) || status=1
+        fi
+        return "$status"
+    fi
+    doctor "$pre"
+}
+
 main() {
+    local BASE
+    BASE=$(dirname -- "$(realpath -e -- "${BASH_SOURCE[0]}")")
     case "${1:-help}" in
         help|-h|--help) help_text; return ;;
+        version|--version) echo 'ai 0.3.0'; return ;;
+        install|uninstall|update) manage "$@"; return ;;
         completion) shift; cmd_completion "$@"; return ;;
     esac
     local mode="$1"; shift
@@ -569,24 +746,38 @@ main() {
     require_deps id getent stat realpath
     CURRENT="$(pwd -P 2>/dev/null || true)"
     cd /
+    if [[ "$mode" == doctor ]]; then init_host diagnose; diagnose "$@"; return; fi
     init_host
     load_config "$HOME_HOST/.config/ai/ai.conf"
+    if [[ "$mode" != run && "$mode" != desktop ]]; then verify_shared_home; fi
     case "$mode" in
         run|desktop)
-            local terminal=no dbus=no nnp=no
+            local terminal=no dbus=no nnp=$NO_NEW_PRIVS high_explicit=no
             while (( $# )); do
                 case "$1" in
                     --terminal) [[ "$mode" == desktop ]] || fail '--terminal requires desktop'; terminal=yes ;;
+                    --no-nnp) nnp=no ;;
+                    --limits) RESOURCE_LIMITS=yes ;;
+                    --memory=*) MEMORY_MAX=${1#*=}; RESOURCE_LIMITS=yes
+                        [[ "$high_explicit" == yes ]] || MEMORY_HIGH=infinity ;;
+                    --memory-high=*) MEMORY_HIGH=${1#*=}; RESOURCE_LIMITS=yes; high_explicit=yes ;;
+                    --cpu=*) CPU_QUOTA=${1#*=}; RESOURCE_LIMITS=yes ;;
+                    --tasks=*) TASKS_MAX=${1#*=}; RESOURCE_LIMITS=yes ;;
                     --dbus) dbus=yes ;; --nnp) nnp=yes ;; --) shift; break ;; *) break ;;
                 esac
                 shift
             done
+            validate_limits
+            if [[ "$RESOURCE_LIMITS" == yes ]]; then
+                require_deps systemd-run setpriv
+                limits_available || fail 'Limits require systemd and cgroup v2 cpu, memory, pids.'
+            fi
             require_deps "${CORE_DEPS[@]}"
             [[ "$mode" != desktop ]] || require_deps "${DESKTOP_DEPS[@]}"
             [[ "$terminal" == no ]] || require_deps foot
             [[ "$dbus" == no ]] || require_deps dbus-run-session
             [[ "$nnp" == no ]] || require_deps setpriv
-            if [[ "$mode" == desktop && $# == 0 && "$terminal" == no && ( "$dbus" == yes || "$nnp" == yes ) ]]; then fail 'Specify an application for --dbus/--nnp.'; fi
+            if [[ "$mode" == desktop && $# == 0 && "$terminal" == no && "$dbus" == yes ]]; then fail 'Specify an application for --dbus.'; fi
             check_isolation
             [[ "$terminal" == no ]] || agent_check /usr/bin/test -r "$FOOT_CONFIG" || fail "Foot configuration missing/unreadable: $FOOT_CONFIG. Reinstall or inspect permissions."
             if [[ "$mode" == run || $# != 0 || "$terminal" == yes ]]; then check_application "${1:-/bin/bash}"; fi
@@ -595,12 +786,11 @@ main() {
                 if (( $# == 0 )) && [[ "$terminal" == no ]]; then return 0; fi
             fi
             run_agent "$mode" "$terminal" "$dbus" "$nnp" "$@" ;;
-        stop|status|doctor)
+        stop|status)
             (( $# == 0 )) || fail "Usage: ai $mode"
             case "$mode" in
                 stop) if has_dep systemctl; then require_deps flock mkdir; desktop_stop; else echo 'ai: systemctl unavailable; no managed desktop control.'; fi ;;
                 status) desktop_status ;;
-                doctor) doctor ;;
             esac ;;
         logs) require_deps journalctl; [[ $# == 0 || ( $# == 1 && "$1" == -f ) ]] || fail 'Usage: ai logs [-f]'; exec journalctl --user -b -u "$UNIT" -n 100 --no-pager "$@" ;;
     esac

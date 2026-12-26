@@ -1,28 +1,30 @@
 #!/bin/bash
-# Remove only a matching v3 launcher installation. Run as the primary user.
+# Remove only a matching v4 launcher installation. Run as the primary user.
 set -euo pipefail
 umask 077
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 fail() { printf 'uninstall-ai: %s\n' "$*" >&2; exit 1; }
-usage() { printf 'Usage: bash uninstall.sh [--dry-run | --help]\nRun from the trusted v3 package as the primary user, without sudo.\n'; }
+usage() { printf 'Usage: bash uninstall.sh [--dry-run | --help]\nRun from the trusted v4 package as the primary user, without sudo.\n'; }
 case "${1:-}" in
     '') [[ $# == 0 ]] || fail 'Unexpected argument.'; DRY=no ;;
     --dry-run) [[ $# == 1 ]] || fail 'Unexpected arguments.'; DRY=yes ;;
     -h|--help) [[ $# == 1 ]] || fail 'Unexpected arguments.'; usage; exit 0 ;;
     *) usage >&2; exit 1 ;;
 esac
-[[ "$(id -u)" != 0 && -d "$HOME" && ! -L "$HOME" && "$(stat -c '%u:%a' -- "$HOME")" == "$(id -u):700" && "$(realpath -e -- "$HOME")" == "$HOME" ]] || fail 'Run without sudo from a private physical home (0700).'
+[[ "$(id -u)" != 0 && -d "$HOME" && ! -L "$HOME" && "$(stat -c '%u:%a' -- "$HOME")" =~ ^$(id -u):7[05]0$ && "$(realpath -e -- "$HOME")" == "$HOME" ]] || fail 'Run without sudo from a private physical home (0700 or 0750).'
 SRC=$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")")
 case "$SRC" in "$HOME"|"$HOME"/*) ;; *) fail 'Keep the package inside your private home, not the agent workspace.' ;; esac
-for file in ai uninstall.sh; do
-    [[ -f "$SRC/$file" && ! -L "$SRC/$file" && -O "$SRC/$file" ]] || fail "Unexpected source file: $SRC/$file"
-    mode=$(stat -c %a -- "$SRC/$file")
+LAUNCHER="$SRC/ai"
+if [[ "$SRC" == "$HOME/.config/ai" ]]; then LAUNCHER="$HOME/.local/bin/ai"; fi
+for file in "$LAUNCHER" "$SRC/uninstall.sh"; do
+    [[ -f "$file" && ! -L "$file" && -O "$file" ]] || fail "Unexpected source file: $SRC/$file"
+    mode=$(stat -c %a -- "$file")
     (( (8#$mode & 022) == 0 )) || fail "Source writable by group/others: $SRC/$file"
 done
 cd "$HOME"
 # Use the same trusted parser as the installer. Never source installed ai.conf
 # or execute the installed launcher, which may be incomplete or damaged.
-source "$SRC/ai"
+source "$LAUNCHER"
 fail() { printf 'uninstall-ai: %s\n' "$*" >&2; exit 1; }
 init_host
 BIN="$HOME_HOST/.local/bin/ai"
@@ -31,7 +33,7 @@ COMPLETION="$HOME_HOST/.local/share/bash-completion/completions/ai"
 LOCK="$STATE/desktop.lock"
 RULE=/etc/tmpfiles.d/ai-desktop.conf
 # Config is removed LAST, so an interrupted removal can be retried.
-FILES=("$BIN" "$CONFIG" "$COMPLETION" "$CONF")
+FILES=("$CONFIG" "$COMPLETION" "$HOME_HOST/.config/ai/migration.py" "$HOME_HOST/.config/ai/uninstall.sh" "$BIN" "$CONF")
 SYSTEM_FILES=("$RULE" "$FOOT_CONFIG" "$WALLPAPER")
 exists() { [[ -e "$1" || -L "$1" ]]; }
 check_user_paths() {
@@ -52,13 +54,14 @@ check_user_paths() {
 check_user_paths
 if ! exists "$CONF"; then
     # No guessing defaults, even if the source checkout contains ai.conf.
-    for path in "$BIN" "$CONFIG" "$COMPLETION" "${SYSTEM_FILES[@]}"; do
+    for path in "${FILES[@]}" "${SYSTEM_FILES[@]}"; do
         if exists "$path"; then fail "Installed ai.conf missing but $path remains. Restore the matching configuration or inspect the README manual recovery steps."; fi
     done
-    printf 'No managed v3 installation remains. Backups, runtime directories and the state lock (if any) are preserved.\n'
+    printf 'No managed v4 installation remains. Backups, runtime directories and the state lock (if any) are preserved.\n'
     exit 0
 fi
 load_config "$CONF"
+verify_shared_home
 expected_rules() {
     printf 'd %s 0700 %s %s -\na %s - - - - u::rwx,u:%s:--x,g::---,m::--x,o::---\nd %s 0700 %s %s -\n' \
         "$SOCKET_DIR" "$HOST_UID" "$HOST_GID" "$SOCKET_DIR" "$AGENT_UID" "$RUNTIME" "$AGENT_UID" "$AGENT_GID"
@@ -88,7 +91,6 @@ check_rule() {
     fi
 }
 check_desktop() {
-    local transient commandline
     DESKTOP_ACTIVE=no
     if has_dep systemctl && systemctl --user show-environment >/dev/null 2>&1; then
         local state
@@ -96,10 +98,7 @@ check_desktop() {
         case "$state" in
             inactive|failed) ;;
             active)
-                transient=$(systemctl --user show -p Transient --value "$UNIT") || fail "Cannot inspect $UNIT."
-                commandline=$(systemctl --user show -p ExecStart --value "$UNIT") || fail "Cannot inspect $UNIT."
-                [[ "$transient" == yes && "$commandline" == *'path=/usr/bin/env ;'* && \
-                   "$commandline" == *" /usr/bin/weston --config=$CONFIG --socket=$SOCKET "* ]] || fail "Active unit $UNIT does not look like this launcher's transient Weston. Inspect manually."
+                verify_weston
                 DESKTOP_ACTIVE=yes ;;
             *) fail "Unit $UNIT is in state $state; finish the start/stop operation first." ;;
         esac

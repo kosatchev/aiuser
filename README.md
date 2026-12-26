@@ -1,4 +1,4 @@
-# AI — portable v2 refactor (v3)
+# AI Launcher v4
 
 A small Bash launcher for running development tools under a separate Linux account. It preserves the v2 command interface and nested Weston workflow while separating machine-specific settings from executable code.
 
@@ -9,6 +9,7 @@ A small Bash launcher for running development tools under a separate Linux accou
 | File | Purpose |
 |---|---|
 | `ai` | Launcher, shared validation functions, diagnostics and built-in Bash completion generator. |
+| `migration.py` | Optional Python 3 metadata audit run by `ai doctor`. |
 | `ai.conf` | Plain-text environment configuration. |
 | `install.sh` | Installs independent files; renders the tmpfiles template and generates completion. |
 | `uninstall.sh` | Previews and removes a matching installation, preserving agent data and backups. |
@@ -22,12 +23,12 @@ There is no embedded copy of the launcher in the installer. The installer import
 
 ## Requirements
 
-The target is a systemd-based Debian/Ubuntu/Linux Mint installation with Bash 4+ and a standard `/run` directory. One primary user and one agent account per computer are supported. The primary user's home must be a physical, owner-controlled directory with mode `0700`. The agent must have a separate non-root UID, a separate physical home and no sudo permissions or listed sensitive group memberships. Both accounts and the workspace must already exist.
+The target is a systemd-based Debian/Ubuntu/Linux Mint installation with Bash 4.4+ and a standard `/run` directory. One primary user and one agent account per computer are supported. The primary user's home must be a physical, owner-controlled directory with mode `0700` or `0750`. For `0750` the agent must have no read, write or traversal access, including via groups and ACLs. The launcher checks effective permissions as the agent. Keep package directories under a shared home owner-controlled and free of group or other write access. Both runtime directories still require `0700` (the dedicated socket directory has its own ACL). The agent must have a separate non-root UID, a separate physical home and no sudo permissions or listed sensitive group memberships. Both accounts and the workspace must already exist.
 
 For a headless installation:
 
 ```bash
-sudo apt install acl
+sudo apt install acl util-linux
 ```
 
 Bash, sudo, systemd-tmpfiles and standard utilities from coreutils/libc-bin are assumed to be installed. The launcher and installer do not install packages themselves. A functioning systemd **user** manager is not necessary for installation or `ai run`.
@@ -43,7 +44,7 @@ Optional components:
 ```bash
 sudo apt install foot              # ai desktop --terminal
 sudo apt install dbus-daemon       # --dbus
-sudo apt install util-linux        # flock, setpriv (--nnp)
+sudo apt install python3           # migration checks and export
 sudo apt install x11-utils         # doctor: X11 probe
 sudo apt install bash-completion   # automatic completion loading
 ```
@@ -64,6 +65,13 @@ RUNTIME_DIR=/run/aiuser-runtime
 SOCKET_DIR=/run/ai-desktop
 SOCKET_NAME=wayland-aiuser
 WESTON_UNIT=ai-weston.service
+CONFIG_VERSION=4
+NO_NEW_PRIVS=yes
+RESOURCE_LIMITS=no
+MEMORY_MAX=8G
+MEMORY_HIGH=6G
+CPU_QUOTA=400%
+TASKS_MAX=512
 ```
 
 | Key | Meaning |
@@ -79,11 +87,11 @@ WESTON_UNIT=ai-weston.service
 
 The primary account, both home directories, UIDs and primary GIDs are derived from the running user and the system account database. There is no machine-specific username, UID or home path to replace in the scripts.
 
-The configuration is data, **not a shell script**. Use one unquoted `KEY=VALUE` per line; whole-line comments and blank lines are accepted. No spaces inside values, shell substitutions, quotes, unknown keys or duplicate keys. All listed keys are required. Relative paths cannot contain `.` or `..` components. The two runtime paths must be distinct single-level directories directly below `/run`, with names starting `ai-` or `aiuser-`. The socket name must start `wayland-`; the unit must match `ai-*.service`. These restrictions prevent configuration mistakes from turning the installer into a general-purpose root filesystem permission tool.
+The configuration is data, **not a shell script**. Use one unquoted `KEY=VALUE` per line; whole-line comments and blank lines are accepted. No spaces inside values, shell substitutions, quotes, unknown keys or duplicate keys. The nine original keys in the table are required. The v4 options starting with `CONFIG_VERSION` are optional and default to the values above. Explicit versions other than 4 are rejected. An existing v3 configuration automatically receives the new NNP default. Relative paths cannot contain `.` or `..` components. The two runtime paths must be distinct single-level directories directly below `/run`, with names starting `ai-` or `aiuser-`. The socket name must start `wayland-`; the unit must match `ai-*.service`. These restrictions prevent configuration mistakes from turning the installer into a general-purpose root filesystem permission tool.
 
 The system tmpfiles file is generated with numeric IDs obtained on the destination machine. Do not copy the generated system file to a different machine: run the installer there instead. If accounts are deleted/re-created with different IDs, inspect and replace the previous installation explicitly.
 
-## Installation and upgrade from v2
+## Installation and upgrades
 
 All commands below are run as the primary user. Do not run the installer itself using sudo. Keep the source checkout in your private home, **never** in the agent's workspace or a directory writable by the agent. Inspect all package files before running them.
 
@@ -99,8 +107,8 @@ All commands below are run as the primary user. Do not run the installer itself 
 
    ```bash
    cd ~/Downloads
-   unzip ai-v3-simple.zip
-   cd ai-v3
+   unzip ai-v4.zip
+   cd ai-v4
    ```
 
 3. Review settings and source files:
@@ -115,12 +123,13 @@ All commands below are run as the primary user. Do not run the installer itself 
    less ai-desktop.conf.in
    ```
 
-   For subsequent upgrades, preserve custom settings by reviewing the installed `~/.config/ai/ai.conf` and copying the desired values to the new source configuration. The installer installs the source configuration, rather than merging settings automatically.
+   For an existing installation with `~/.config/ai/ai.conf`, run `./ai update --from "$PWD"` in the new checkout to preserve that file. A fresh `./ai install` copies the source configuration. Review local Weston and Foot customizations before either operation.
 
 4. Install and check:
 
    ```bash
-   bash install.sh
+   ./ai doctor --preinstall
+   ./ai install
    ~/.local/bin/ai doctor
    ```
 
@@ -197,13 +206,25 @@ ai run codex resume --all
 ai desktop --terminal codex resume --all
 ai desktop godot --display-driver wayland --editor --path .
 ai run python3 script.py 'argument with spaces'
-ai run --nnp codex
+ai run --no-nnp codex
 ai desktop --dbus godot
 ```
 
-`--nnp` uses `setpriv --no-new-privs` for the application and its children; it is optional because some development sandboxes/tools may need capabilities that this setting prevents. `--dbus` creates a separate D-Bus session for the invocation; it never passes the primary user's session bus address. `ai run` is not a strict prohibition on graphics: a process with the agent UID can still discover and connect to an already-authorized nested socket.
+By default `NO_NEW_PRIVS=yes` enables `setpriv --no-new-privs` for the application and its children. Use `--no-nnp` for a tool requiring privilege transitions, or `--nnp` to override a disabled default. An inherited flag cannot be cleared. A missing required helper stops the launch. `--dbus` creates a separate D-Bus session for the invocation; it never passes the primary user's session bus address. `ai run` is not a strict prohibition on graphics: a process with the agent UID can still discover and connect to an already-authorized nested socket.
 
 If the physical current directory is inside the configured workspace, it is preserved, including when reached through a symlink. Otherwise the launcher uses the workspace root. The primary user's launcher leaves the current directory before launching external agent commands; only the switched UID enters the workspace to execute the application. The agent can read/write its own workspace but must not be given access to the primary user's private home.
+
+### Resource limits
+
+```bash
+ai run --limits codex
+ai run --memory=4G --cpu=200% --tasks=256 codex
+ai desktop --terminal --memory=12G --memory-high=9G bash
+```
+
+`RESOURCE_LIMITS=no` leaves the usual sudo launch unchanged. Setting it to `yes`, using `--limits`, or passing any limit enables all four configured properties. Use positive integers with K, M or G for memory, a positive percentage for CPU (100% equals one CPU), and a positive task count. An explicit `--memory` resets the soft threshold to `infinity` unless `--memory-high` is supplied too.
+
+Each invocation gets its own transient system scope. Applications in separate launches can exceed these limits in aggregate. The scope includes the launched terminal, optional session bus and child processes. Weston runs separately. The limited path requires sudo access to `systemd-run --scope` and cgroup v2 with cpu, memory and pids controllers. A fixed `setpriv` command switches to the agent UID, GID and supplementary groups before application code runs. No unlimited retry is attempted on failure.
 
 ### Lifecycle and dependency checks
 
@@ -221,6 +242,25 @@ source "$HOME/.local/share/bash-completion/completions/ai"
 
 Examples: `ai doc<Tab>` completes to `ai doctor`; `ai d<Tab><Tab>` offers `desktop` and `doctor`; `ai desktop --t<Tab>` offers `--terminal`. The static completion covers launcher commands/options and selected Codex commands/options; it does not try to discover all commands in the agent's environment. Completion runs as the primary user, so it must not execute or import anything from the agent workspace. It does not launch sudo, Codex or Weston.
 
+## Checking a laptop migration
+
+On the old machine run the v4 launcher from a trusted checkout with the old settings or use an installed v4 launcher.
+
+```bash
+./ai doctor --export "$HOME/migration.json"
+```
+
+Copy the report privately to the new computer. Create the agent account and restore its data separately. Review the new checkout’s `ai.conf` and run the checks before installation.
+
+```bash
+./ai doctor --migration "$HOME/migration.json"
+./ai doctor --preinstall
+```
+
+Use `./ai doctor --migration` without a report for local checks only. The checkout uses its adjacent config for these modes. Installed export and migration commands use the installed config. The JSON file is created exclusively under umask 077. It contains account IDs, the agent name, ownership, modes and numeric ACLs for fixed locations, and a Codex availability flag. It excludes project names, credentials and file contents.
+
+The audit checks home, workspace, `.local`, `.codex` and `.codex/auth.json`. A host-owned workspace is supported if the agent has effective rwx access. A changed UID/GID triggers a warning and a scan of the agent home for old ownership or named ACL entries, including default ACLs. Review possible ID reuse before changing ownership. The scan runs as the agent and can take time on large trees. It counts inaccessible subtrees and broken links. No files are repaired. Missing required paths, stale identifiers, incomplete scans and policy failures return nonzero. Warnings require manual review.
+
 ## Diagnostics and troubleshooting
 
 ```bash
@@ -229,7 +269,7 @@ ai status
 ai logs
 ```
 
-The diagnostic reports dependency availability, private directory modes, account group membership, sudo policy, access to workspace and host paths, graphical probes and a preliminary readiness summary. Codex is checked for executability, not executed. Active X11/Wayland probes run fixed system programs under the agent UID. They may require sudo authentication. Negative graphical probes are not proof that all possible access paths are blocked. If the host home/configuration is unsafe, diagnostics stop early rather than reading potentially untrusted configuration.
+The diagnostic reports dependency availability, private directory modes, account group membership, sudo policy, access to workspace and host paths, graphical probes and a preliminary readiness summary. Codex is checked for executability, not executed. Active X11/Wayland probes run fixed system programs under the agent UID. They may require sudo authentication. Negative graphical probes are not proof that all possible access paths are blocked. Run `./ai doctor --preinstall` from the package to check dependencies, account access and existing runtime objects before installation. It skips missing objects the installer creates. Missing or unsafe configuration blocks account checks. A successful preflight cannot guarantee installation or a working graphical session.
 
 Statuses: `OK`, `FAIL`, `WARN`, `MISSING`, `SKIP`, `READY`, `UNAVAILABLE`. A missing non-core dependency is not itself a security failure. Readiness is conservative and is not a live integration test. For a completed diagnostic, exit codes are 0 (no critical failure), 1 (security failure), 2 (missing core dependency), or 3 (inconclusive critical checks), in that priority order. Initialization errors return 1.
 
@@ -263,6 +303,8 @@ Install the missing dependency named by the launcher. If Weston starts but fails
 
 ## Updating settings, rollback and removal
 
+For a local update, stop Weston, review the new package and run `ai update --from ~/Downloads/ai-v4`. This preserves installed `ai.conf` byte for byte and refreshes the other managed files. No downloads occur. Check the launcher with `ai version`. On an installation error the installer attempts to restore replaced files in reverse order and remove newly written files. Backups and created directories remain. This cannot recover from power loss, forced termination or expired sudo credentials in all cases.
+
 For configuration changes, stop Weston, edit the source `ai.conf`, and re-run the installer. Keep the source files under the private primary-user account. Do not change the agent UID, runtime paths or service name in only one of the installed components. A coordinated reinstall updates the data file and tmpfiles rule together. Reopen Bash or source the generated completion after upgrading.
 
 To roll back, stop the current managed Weston and close agent applications. Inspect backups:
@@ -276,7 +318,7 @@ Restore the matching set of backup files from the same installation stamp, inclu
 
 ### Uninstall (recommended)
 
-Use `uninstall.sh` from the trusted v3 package, kept under the primary user's private home. It imports the validation functions from the adjacent `ai` source file; keep the two files together. Do not run it with sudo. The installed `~/.config/ai/ai.conf`, not the source checkout's configuration, determines the account, service and runtime paths.
+Use `ai uninstall --dry-run` followed by `ai uninstall`. For recovery use `uninstall.sh` from the trusted v4 package, kept under the primary user's private home. It imports the validation functions from the adjacent `ai` source file; keep the two files together. Do not run it with sudo. The installed `~/.config/ai/ai.conf`, not the source checkout's configuration, determines the account, service and runtime paths.
 
 Close other `ai` launcher/installer commands before uninstalling; do not start them concurrently. Save any work in GUI applications. The following commands are executed from the extracted package directory:
 
@@ -285,13 +327,15 @@ bash uninstall.sh --dry-run
 bash uninstall.sh
 ```
 
-The dry run lists the exact operations and does not stop a service, acquire/create a lock, call sudo or change files. The actual uninstall asks for confirmation (default: no), authenticates via sudo only if the fixed system rule or shared appearance files need deletion, and stops the configured transient Weston service if active and identifiable as this launcher's service. An existing desktop lock is acquired non-blockingly to avoid overlapping an in-progress start or stop.
+The dry run lists the exact operations and does not stop a service, acquire/create a lock or change files. With a 0750 home it uses sudo to verify agent exclusion. The actual uninstall asks for confirmation (default: no), authenticates via sudo only if the fixed system rule or shared appearance files need deletion, and stops the configured transient Weston service if active and identifiable as this launcher's service. An existing desktop lock is acquired non-blockingly to avoid overlapping an in-progress start or stop.
 
 It removes only these installed files, if present:
 
 ```text
 ~/.local/bin/ai
 ~/.config/ai/weston.ini
+~/.config/ai/uninstall.sh
+~/.config/ai/migration.py
 ~/.local/share/bash-completion/completions/ai
 /etc/ai-launcher/foot.ini
 /etc/ai-launcher/wallpaper.png
@@ -327,6 +371,7 @@ Stop the launcher-managed Weston using `ai stop` or `systemctl --user stop ai-we
 sudo rm -f -- /etc/ai-launcher/foot.ini /etc/ai-launcher/wallpaper.png
 sudo rm -f -- /etc/tmpfiles.d/ai-desktop.conf
 rm -f -- ~/.local/bin/ai ~/.config/ai/weston.ini
+rm -f -- ~/.config/ai/uninstall.sh ~/.config/ai/migration.py
 rm -f -- ~/.local/share/bash-completion/completions/ai
 rm -f -- ~/.config/ai/ai.conf
 complete -r ai 2>/dev/null || true
@@ -342,7 +387,11 @@ For old pre-v3 tools, inspect the legacy files `~/.local/bin/ai-run`, `~/.local/
 - No automatic user creation, group changes, ACL repair on existing directories, package installation, process killing across all agent sessions, Codex migration or firewall management is implemented.
 - The fixed sudo policy parser is intentionally conservative. A different sudo implementation/local policy may require inspection before it can be supported. Do not bypass isolation checks to force a launch.
 
-## Validation of the base v3 and this appearance update
+## Testing v4
+
+Run `bash tests/check.sh` and `bash tests/lifecycle.sh` as a regular user with Python 3 and ACL tools. These cover argument handling, configuration, migration metadata, installation, simulated update failure, rollback and removal. The lifecycle test uses a temporary filesystem tree and simulated privileged commands. Verify real sudo, cgroups, interactive terminal handling and Weston separately on the target machine.
+
+## Historical validation of v3
 
 Bash syntax, static completion, configuration parsing, portable account/path discovery, headless installation and upgrades, actual tmpfiles-created directory ACLs, cross-UID launch, argument handling, physical workspace selection, refusal of a sudo-enabled agent, and a foreground PTY probe were exercised in a Debian test environment. The Codex executable was a test stub. The environment had libacl but no `getfacl` package, so an ACL-reading test adapter was used. Weston/Foot, GPU rendering, actual Codex interaction and the previously observed `Stopped` behavior on the target laptop require real-machine testing. The package contains no machine-specific personal account names or project paths.
 

@@ -4,10 +4,10 @@ set -euo pipefail
 umask 077
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 fail() { printf 'install-ai: %s\n' "$*" >&2; exit 1; }
-[[ "$(id -u)" != 0 && -d "$HOME" && ! -L "$HOME" && "$(stat -c '%u:%a' -- "$HOME")" == "$(id -u):700" && "$(realpath -e -- "$HOME")" == "$HOME" ]] || fail 'Run without sudo from a private physical home (0700).'
+[[ "$(id -u)" != 0 && -d "$HOME" && ! -L "$HOME" && "$(stat -c '%u:%a' -- "$HOME")" =~ ^$(id -u):7[05]0$ && "$(realpath -e -- "$HOME")" == "$HOME" ]] || fail 'Run without sudo from a private physical home (0700 or 0750).'
 SRC=$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")")
 case "$SRC" in "$HOME"|"$HOME"/*) ;; *) fail 'Extract the package in the private host home, NOT in the agent workspace.' ;; esac
-for file in ai install.sh ai.conf weston.ini foot.ini wallpaper.png ai-desktop.conf.in; do
+for file in ai install.sh uninstall.sh migration.py ai.conf weston.ini foot.ini wallpaper.png ai-desktop.conf.in; do
     [[ -f "$SRC/$file" && ! -L "$SRC/$file" && -O "$SRC/$file" ]] || fail "Unexpected source: $SRC/$file"
     mode=$(stat -c %a -- "$SRC/$file")
     (( (8#$mode & 022) == 0 )) || fail "Source writable by group/others: $SRC/$file"
@@ -19,7 +19,18 @@ source "$SRC/ai"
 fail() { printf 'install-ai: %s\n' "$*" >&2; exit 1; }
 require_deps sudo systemd-tmpfiles getfacl
 init_host
-load_config "$SRC/ai.conf"
+check_package_path "$SRC"
+settings=$SRC/ai.conf
+case "$#:${1:-}" in
+    0:) ;;
+    1:--update) settings=$HOME_HOST/.config/ai/ai.conf ;;
+    *) fail 'Usage: install.sh [--update]' ;;
+esac
+load_config "$settings"
+check_agent_policy
+[[ "$NO_NEW_PRIVS" != yes && "$RESOURCE_LIMITS" != yes ]] || require_deps setpriv
+[[ "$RESOURCE_LIMITS" != yes ]] || require_deps systemd-run
+bash -n "$SRC/uninstall.sh"
 [[ -d "$WORKSPACE" && ! -L "$WORKSPACE" && "$(realpath -e -- "$WORKSPACE")" == "$WORKSPACE" ]] || fail "Workspace missing or not a physical directory: $WORKSPACE"
 if [[ -e "$HOST_RUNTIME" || -L "$HOST_RUNTIME" ]]; then
     private_dir "$HOST_RUNTIME" "$HOST_UID" || fail "Host runtime is not private. Inspect getfacl $HOST_RUNTIME; no ACL is revoked automatically."
@@ -73,11 +84,46 @@ for dir in "$HOME_HOST/.local" "$HOME_HOST/.local/bin" "$HOME_HOST/.local/share"
 done
 BIN="$HOME_HOST/.local/bin/ai"
 COMPLETION="$HOME_HOST/.local/share/bash-completion/completions/ai"
-for dest in "$BIN" "$old_conf" "$CONFIG" "$COMPLETION"; do
+UNINSTALL=$HOME_HOST/.config/ai/uninstall.sh
+MIGRATION=$HOME_HOST/.config/ai/migration.py
+for dest in "$UNINSTALL" "$MIGRATION" "$BIN" "$old_conf" "$CONFIG" "$COMPLETION"; do
     if [[ -e "$dest" || -L "$dest" ]]; then trusted_file "$dest" || fail "Unsafe destination: $dest"; fi
 done
 TMP=$(mktemp -d "$HOME_HOST/.ai-install.XXXXXXXX")
-trap 'rm -rf -- "$TMP"' EXIT
+# Record a destination only after its backup succeeds, before overwriting it.
+changed=() backups=() privileged=()
+remember() {
+    local path=$1 backup= root=$2
+    local -a prefix=()
+    [[ "$root" != yes ]] || prefix=(sudo)
+    if [[ -e "$path" ]]; then
+        backup="$path.backup-$STAMP"
+        [[ ! -e "$backup" && ! -L "$backup" ]] || fail "Backup exists: $backup"
+        "${prefix[@]}" cp -a -- "$path" "$backup"
+        printf 'Backup: %s\n' "$backup"
+    fi
+    changed+=("$path"); backups+=("$backup"); privileged+=("$root")
+}
+cleanup() {
+    local rc=$? i
+    local -a prefix
+    trap - EXIT
+    if (( rc != 0 )); then
+        for ((i=${#changed[@]}-1; i>=0; i--)); do
+            prefix=()
+            [[ "${privileged[i]}" != yes ]] || prefix=(sudo -n)
+            if [[ -n "${backups[i]}" ]]; then
+                "${prefix[@]}" cp -a --remove-destination -- "${backups[i]}" "${changed[i]}" ||
+                    printf 'Restore manually: %s\n' "${backups[i]}" >&2
+            else
+                "${prefix[@]}" rm -f -- "${changed[i]}" || printf 'Inspect: %s\n' "${changed[i]}" >&2
+            fi
+        done
+    fi
+    rm -rf -- "$TMP"
+    exit "$rc"
+}
+trap cleanup EXIT
 STAMP="$(date +%Y%m%d-%H%M%S)-$$"
 DEST=/etc/tmpfiles.d/ai-desktop.conf
 # Values were restricted by load_config; ensure the rendered root configuration
@@ -111,19 +157,15 @@ if sudo test -e "$DEST"; then
     (( (8#$mode & 022) == 0 )) || fail "Unsafe system configuration: $DEST"
     existing=$(canonical_rules "$DEST")
     [[ "$existing" == "$new_expected" || ( -n "$old_expected" && "$existing" == "$old_expected" ) ]] || fail 'Existing system configuration does not match this or the previous installation. Inspect manually.'
-    sudo cp -a -- "$DEST" "$DEST.backup-$STAMP"
-    printf 'Backup: %s\n' "$DEST.backup-$STAMP"
 fi
+remember "$DEST" yes
 sudo install -o root -g root -m 0644 -- "$TMP/ai-desktop.conf" "$DEST"
 sudo systemd-tmpfiles --create "--prefix=$SOCKET_DIR" "--prefix=$RUNTIME" "$DEST"
 socket_dir_ok || fail 'tmpfiles did not create the expected socket ACL. Inspect system configuration.'
 private_dir "$RUNTIME" "$AGENT_UID" || fail 'tmpfiles did not create the private agent runtime.'
 backup_install() {
     local source="$1" destination="$2" mode="$3"
-    if [[ -e "$destination" ]]; then
-        cp -a -- "$destination" "$destination.backup-$STAMP"
-        printf 'Backup: %s\n' "$destination.backup-$STAMP"
-    fi
+    remember "$destination" no
     install -m "$mode" -- "$source" "$destination"
 }
 # Copy, do not render or edit the two INI files or the PNG.
@@ -132,14 +174,13 @@ if [[ ! -d "$APPEARANCE_DIR" ]]; then
 fi
 for asset in foot.ini wallpaper.png; do
     dest="$APPEARANCE_DIR/$asset"
-    if [[ -e "$dest" ]]; then
-        sudo cp -a -- "$dest" "$dest.backup-$STAMP"
-        printf 'Backup: %s\n' "$dest.backup-$STAMP"
-    fi
+    remember "$dest" yes
     sudo install -o root -g root -m 0644 -- "$SRC/$asset" "$dest"
 done
 backup_install "$SRC/ai" "$BIN" 0700
-backup_install "$SRC/ai.conf" "$old_conf" 0600
+if [[ "$settings" != "$old_conf" ]]; then backup_install "$settings" "$old_conf" 0600; fi
+backup_install "$SRC/uninstall.sh" "$UNINSTALL" 0700
+backup_install "$SRC/migration.py" "$MIGRATION" 0600
 backup_install "$SRC/weston.ini" "$CONFIG" 0600
 backup_install "$TMP/completion" "$COMPLETION" 0600
 printf '\nInstalled. Run: %s doctor\n' "$BIN"
