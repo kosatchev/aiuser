@@ -16,7 +16,7 @@ bash scripts/package.sh "$tag"
 cmp "$tmp/original" "dist/$archive"
 (umask 002; tar -xzf "dist/$archive" -C "$tmp")
 dir=$tmp/$name
-[[ ! -e "$dir/.git" && ! -e "$dir/.venv" && ! -e "$dir/tests" && ! -e "$dir/dist" ]]
+[[ ! -e "$dir/.git" && ! -e "$dir/.venv" && ! -e "$dir/tests" && ! -e "$dir/dist" && ! -e "$dir/local" ]]
 [[ -z $(find "$dir" -type f -perm /022 -print -quit) ]]
 [[ $(readlink "$dir/ai") == aiuser && $("$dir/ai" version) == "aiuser ${tag#v}" ]]
 mkdir "$dir/tests"

@@ -17,7 +17,8 @@ sed -i "s|/etc|$fixture/etc|g; s|/run/|$fixture/run/|g; s|/run |$fixture/run |g;
 cat > "$fixture/mocks" <<'MOCK'
 account_home() { if [[ $1 == aiuser ]]; then echo "$HOME/../agent" | xargs realpath; else echo "$HOME"; fi; }
 id() {
-    if [[ $1 == aiuser ]]; then echo "uid=32123 gid=32123"
+    if [[ $1 == -un && $# == 1 ]]; then echo testhost
+    elif [[ $1 == aiuser ]]; then echo "uid=32123 gid=32123"
     elif [[ ${2:-} == aiuser ]]; then
         case "$1" in -u|-g) echo 32123 ;; -gn|-nG) echo aiuser ;; esac
     else command id "$@"; fi

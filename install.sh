@@ -4,14 +4,14 @@ set -euo pipefail
 umask 077
 lookup_path=${AIUSER_CALLER_PATH:-$PATH}
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
-fail() { printf 'install-aiuser: %s\n' "$*" >&2; exit 1; }
-[[ "$(id -u)" != 0 && -d "$HOME" && ! -L "$HOME" && "$(stat -c '%u:%a' -- "$HOME")" =~ ^$(id -u):7[05]0$ && "$(realpath -e -- "$HOME")" == "$HOME" ]] || fail 'Run without sudo from a private physical home (0700 or 0750).'
+preflight_fail() { printf 'install-aiuser: %s\n' "$*" >&2; exit 1; }
+[[ "$(id -u)" != 0 && -d "$HOME" && ! -L "$HOME" && "$(stat -c '%u:%a' -- "$HOME")" =~ ^$(id -u):7[05]0$ && "$(realpath -e -- "$HOME")" == "$HOME" ]] || preflight_fail 'Run without sudo from a private physical home (0700 or 0750).'
 SRC=$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")")
-case "$SRC" in "$HOME"|"$HOME"/*) ;; *) fail 'Extract the package in the private host home, NOT in the agent workspace.' ;; esac
+case "$SRC" in "$HOME"|"$HOME"/*) ;; *) preflight_fail 'Extract the package in the private host home, NOT in the agent workspace.' ;; esac
 for file in aiuser install.sh uninstall.sh migration.py aiuser.conf weston.ini foot.ini wallpaper.png aiuser-desktop.conf.in; do
-    [[ -f "$SRC/$file" && ! -L "$SRC/$file" && -O "$SRC/$file" ]] || fail "Unexpected source: $SRC/$file"
+    [[ -f "$SRC/$file" && ! -L "$SRC/$file" && -O "$SRC/$file" ]] || preflight_fail "Unexpected source: $SRC/$file"
     mode=$(stat -c %a -- "$SRC/$file")
-    (( (8#$mode & 022) == 0 )) || fail "Source writable by group/others: $SRC/$file"
+    (( (8#$mode & 022) == 0 )) || preflight_fail "Source writable by group/others: $SRC/$file"
 done
 cd "$HOME"
 bash -n "$SRC/aiuser"

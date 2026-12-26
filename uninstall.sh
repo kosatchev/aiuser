@@ -3,23 +3,23 @@
 set -euo pipefail
 umask 077
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
-fail() { printf 'uninstall-aiuser: %s\n' "$*" >&2; exit 1; }
+preflight_fail() { printf 'uninstall-aiuser: %s\n' "$*" >&2; exit 1; }
 usage() { printf 'Usage: bash uninstall.sh [--dry-run | --help]\nRun from the trusted AIUser package as the primary user, without sudo.\n'; }
 case "${1:-}" in
-    '') [[ $# == 0 ]] || fail 'Unexpected argument.'; DRY=no ;;
-    --dry-run) [[ $# == 1 ]] || fail 'Unexpected arguments.'; DRY=yes ;;
-    -h|--help) [[ $# == 1 ]] || fail 'Unexpected arguments.'; usage; exit 0 ;;
+    '') [[ $# == 0 ]] || preflight_fail 'Unexpected argument.'; DRY=no ;;
+    --dry-run) [[ $# == 1 ]] || preflight_fail 'Unexpected arguments.'; DRY=yes ;;
+    -h|--help) [[ $# == 1 ]] || preflight_fail 'Unexpected arguments.'; usage; exit 0 ;;
     *) usage >&2; exit 1 ;;
 esac
-[[ "$(id -u)" != 0 && -d "$HOME" && ! -L "$HOME" && "$(stat -c '%u:%a' -- "$HOME")" =~ ^$(id -u):7[05]0$ && "$(realpath -e -- "$HOME")" == "$HOME" ]] || fail 'Run without sudo from a private physical home (0700 or 0750).'
+[[ "$(id -u)" != 0 && -d "$HOME" && ! -L "$HOME" && "$(stat -c '%u:%a' -- "$HOME")" =~ ^$(id -u):7[05]0$ && "$(realpath -e -- "$HOME")" == "$HOME" ]] || preflight_fail 'Run without sudo from a private physical home (0700 or 0750).'
 SRC=$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")")
-case "$SRC" in "$HOME"|"$HOME"/*) ;; *) fail 'Keep the package inside your private home, not the agent workspace.' ;; esac
+case "$SRC" in "$HOME"|"$HOME"/*) ;; *) preflight_fail 'Keep the package inside your private home, not the agent workspace.' ;; esac
 LAUNCHER="$SRC/aiuser"
 if [[ "$SRC" == "$HOME/.config/aiuser" ]]; then LAUNCHER="$HOME/.local/bin/aiuser"; fi
 for file in "$LAUNCHER" "$SRC/uninstall.sh"; do
-    [[ -f "$file" && ! -L "$file" && -O "$file" ]] || fail "Unexpected source file: $SRC/$file"
+    [[ -f "$file" && ! -L "$file" && -O "$file" ]] || preflight_fail "Unexpected source file: $SRC/$file"
     mode=$(stat -c %a -- "$file")
-    (( (8#$mode & 022) == 0 )) || fail "Source writable by group/others: $SRC/$file"
+    (( (8#$mode & 022) == 0 )) || preflight_fail "Source writable by group/others: $SRC/$file"
 done
 cd "$HOME"
 # Use the same trusted parser as the installer. Never source installed aiuser.conf

@@ -4,28 +4,55 @@ on:
     branches: [main]
     tags: ['v*.*.*']
   pull_request:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing version tag to verify and publish
+        required: true
+        type: string
+
+env:
+  RELEASE_TAG: ${{ inputs.tag || (github.ref_type == 'tag' && github.ref_name) || '' }}
 
 permissions:
   contents: read
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    # Match the original 0.5.0 build environment on a manual retry.
+    runs-on: ${{ inputs.tag == 'v0.5.0' && 'ubuntu-24.04' || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          fetch-depth: 0
+      - name: Check out the exact release commit
+        if: env.RELEASE_TAG != ''
+        run: |
+          [[ $RELEASE_TAG =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          git checkout --detach "refs/tags/$RELEASE_TAG"
+          if [[ $GITHUB_EVENT_NAME == push ]]; then
+            test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          fi
       - run: sudo apt-get update && sudo apt-get install -y acl shellcheck
-      - run: shellcheck --severity=warning aiuser install.sh uninstall.sh scripts/*.sh tests/*.sh
+      - name: ShellCheck
+        run: |
+          /usr/bin/shellcheck --version
+          /usr/bin/shellcheck --severity=warning aiuser install.sh uninstall.sh scripts/*.sh tests/*.sh
+      - name: Verify that the early uninstall error handler runs
+        run: |
+          log=$(mktemp)
+          if HOME=$(mktemp -d) bash uninstall.sh 2>"$log"; then exit 1; fi
+          grep -q '^uninstall-aiuser: Keep the package' "$log"
       - run: bash scripts/test.sh
       - name: Build and verify the tagged release
-        if: github.ref_type == 'tag'
+        if: env.RELEASE_TAG != ''
         run: |
-          test "aiuser ${GITHUB_REF_NAME#v}" = "$(./aiuser version)"
-          bash scripts/package.sh "$GITHUB_REF_NAME"
-          bash tests/release.sh "$GITHUB_REF_NAME"
+          test "aiuser ${RELEASE_TAG#v}" = "$(./aiuser version)"
+          bash scripts/package.sh "$RELEASE_TAG"
+          bash tests/release.sh "$RELEASE_TAG"
       - uses: actions/upload-artifact@v4
-        if: github.ref_type == 'tag'
+        if: env.RELEASE_TAG != ''
         with:
           name: aiuser-release
           if-no-files-found: error
@@ -36,7 +63,10 @@ jobs:
 
   publish:
     needs: test
-    if: github.event_name == 'push' && github.ref_type == 'tag' && github.repository == 'kosatchev/aiuser'
+    if: >-
+      github.repository == 'kosatchev/aiuser' &&
+      ((github.event_name == 'push' && github.ref_type == 'tag') ||
+       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'))
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -50,8 +80,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          archive="aiuser-${GITHUB_REF_NAME#v}.tar.gz"
+          archive="aiuser-${RELEASE_TAG#v}.tar.gz"
           sha256sum --check "$archive.sha256"
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
-            --verify-tag --title "AIUser $GITHUB_REF_NAME" --notes-file release-notes.md \
+          gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
+            --verify-tag --title "AIUser ${RELEASE_TAG#v}" --notes-file release-notes.md \
             "$archive" "$archive.sha256"
