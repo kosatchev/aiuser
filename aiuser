@@ -649,22 +649,18 @@ doctor() {
     warn 'Network, kernel/GPU, Codex sandbox, terminal/clipboard and secrets in agent home are not audited.'
     printf '\nAvailable modes (preflight only; not an integration test)\n'
     local run_ready=yes
-    if (( failures || missing_core || unknown )); then run_ready=no; fi
+    if (( failures || missing_core || unknown )); then run_ready=no; desktop_ready=no; codex_ready=no; fi
     ready() { if [[ "$1" == yes ]]; then printf '[READY]       %s\n' "$2"; else printf '[UNAVAILABLE] %s\n' "$2"; fi; }
     if [[ "$pre" == yes ]]; then
         ready "$run_ready" 'Headless installation prerequisites'
-        [[ "$run_ready" == yes ]] || desktop_ready=no
         ready "$desktop_ready" 'Desktop session prerequisites'
-        [[ "$run_ready" == yes ]]
-        return
+    else
+        ready "$run_ready" 'aiuser run'
+        ready "$desktop_ready" 'aiuser desktop'
+        if [[ "$desktop_ready" != yes ]]; then foot_ready=no; fi
+        ready "$foot_ready" 'aiuser desktop --terminal'
+        ready "$codex_ready" 'aiuser run codex'
     fi
-    ready "$run_ready" 'aiuser run'
-    if [[ "$run_ready" != yes ]]; then desktop_ready=no; fi
-    ready "$desktop_ready" 'aiuser desktop'
-    if [[ "$desktop_ready" != yes ]]; then foot_ready=no; fi
-    ready "$foot_ready" 'aiuser desktop --terminal'
-    if [[ "$run_ready" != yes ]]; then codex_ready=no; fi
-    ready "$codex_ready" 'aiuser run codex'
     printf '\n%d security failure(s), %d missing core, %d missing non-core, %d warning(s), %d inconclusive critical check(s).\nNot a security certification.\n' "$failures" "$missing_core" "$missing_optional" "$warnings" "$unknown"
     if (( failures )); then return 1; elif (( missing_core )); then return 2; elif (( unknown )); then return 3; fi
     return 0

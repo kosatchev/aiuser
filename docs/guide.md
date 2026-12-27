@@ -196,7 +196,7 @@ aiuser logs
 
 The diagnostic reports dependency availability, private directory modes, account group membership, sudo policy, access to workspace and host paths, graphical probes and a preliminary readiness summary. Codex is checked for executability, not executed. Active X11/Wayland probes run fixed system programs under the agent UID. They may require sudo authentication. Negative graphical probes are not proof that all possible access paths are blocked. Run `./aiuser doctor --preinstall` from the package to check dependencies, account access and existing runtime objects before installation. It skips missing objects the installer creates. Missing or unsafe configuration blocks account checks. A successful preflight cannot guarantee installation or a working graphical session.
 
-Statuses: `OK`, `FAIL`, `WARN`, `MISSING`, `SKIP`, `READY`, `UNAVAILABLE`. A missing non-core dependency is not itself a security failure. Readiness is conservative and is not a live integration test. For a completed diagnostic, exit codes are 0 (no critical failure), 1 (security failure), 2 (missing core dependency), or 3 (inconclusive critical checks), in that priority order. Initialization errors return 1.
+The report uses `OK`, `FAIL`, `WARN`, `MISSING`, `SKIP`, `READY` and `UNAVAILABLE`. Missing optional tools affect only the relevant modes. Both `doctor` and `doctor --preinstall` return 0 when all critical checks pass. Otherwise, a security or initialization failure returns 1, a missing core dependency returns 2, and an inconclusive critical check returns 3, in that priority order.
 
 ### Interpreting sudo policy
 

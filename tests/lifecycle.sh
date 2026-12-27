@@ -39,7 +39,7 @@ stat() {
     esac
 }
 systemctl() { return 1; }
-has_dep() { type -P "$1" >/dev/null; }
+has_dep() { [[ $1 != "${MISSING_DEP:-}" ]] && type -P "$1" >/dev/null; }
 agent_check() {
     case "$*" in
         *'echo reachable'*) echo blocked ;;
@@ -61,7 +61,7 @@ sudo() {
                     completion) echo '# user completion' > "$HOME/.local/share/bash-completion/completions/aiuser" ;;
                 esac
             fi
-            return 0 ;;
+            [[ ${NO_AUTH:-} != yes ]] ;;
         systemd-tmpfiles) return 0 ;;
         install) shift; [[ $1 != -d ]] || shift; shift 4
             if [[ ${!#} == */aiuser-launcher ]]; then command install -d "$@"; else command install "$@"; fi ;;
@@ -92,6 +92,19 @@ expect_status() {
     "$@" > "$fixture/status" 2>&1 || status=$?
     if [[ $status != "$expected" ]]; then cat "$fixture/status"; exit 1; fi
 }
+if [[ $legacy == no ]]; then
+    for mode in package installed; do
+        if [[ $mode == package ]]; then diagnostic=(./aiuser doctor --preinstall)
+        else diagnostic=("$bin" doctor); fi
+        expect_status 0 "${diagnostic[@]}"
+        MISSING_DEP=getfacl expect_status 2 "${diagnostic[@]}"
+        NO_AUTH=yes expect_status 3 "${diagnostic[@]}"
+        MISSING_DEP=getfacl NO_AUTH=yes expect_status 2 "${diagnostic[@]}"
+        chmod 755 "$HOME"
+        MISSING_DEP=getfacl NO_AUTH=yes expect_status 1 "${diagnostic[@]}"
+        chmod 700 "$HOME"
+    done
+fi
 # Generated dynamically from the fixture launcher.
 # shellcheck source=/dev/null
 source "$completion"
