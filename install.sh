@@ -18,7 +18,7 @@ bash -n "$SRC/aiuser"
 # Import trusted program functions, never source the data file aiuser.conf.
 source "$SRC/aiuser"
 fail() { printf 'install-aiuser: %s\n' "$*" >&2; exit 1; }
-require_deps sudo systemd-tmpfiles getfacl
+require_deps sudo systemd-tmpfiles getfacl sha256sum
 init_host
 check_package_path "$SRC"
 settings=$SRC/aiuser.conf
@@ -81,10 +81,21 @@ BIN="$HOME_HOST/.local/bin/aiuser"
 COMPLETION="$HOME_HOST/.local/share/bash-completion/completions/aiuser"
 UNINSTALL=$HOME_HOST/.config/aiuser/uninstall.sh
 MIGRATION=$HOME_HOST/.config/aiuser/migration.py
+RECORD=$HOME_HOST/.config/aiuser/commands.sha256
 if [[ ! -e "$old_conf" && ( -e "$BIN" || -L "$BIN" ) ]]; then
     fail "Existing command without matching configuration: $BIN"
 fi
-for dest in "$UNINSTALL" "$MIGRATION" "$BIN" "$old_conf" "$CONFIG" "$COMPLETION"; do
+if [[ ! -e "$old_conf" && ( -e "$RECORD" || -L "$RECORD" ) ]]; then
+    fail "Installation record without matching configuration: $RECORD"
+fi
+load_command_record "$RECORD" "$BIN"
+check_launcher() {
+    if [[ -e "$BIN" || -L "$BIN" ]]; then
+        matches_install "$BIN" "$bin_digest" || fail "Refusing to overwrite an unrecognized command: $BIN"
+    fi
+}
+check_launcher
+for dest in "$UNINSTALL" "$MIGRATION" "$old_conf" "$CONFIG"; do
     if [[ -e "$dest" || -L "$dest" ]]; then trusted_file "$dest" || fail "Unsafe destination: $dest"; fi
 done
 TMP=$(mktemp -d "$HOME_HOST/.aiuser-install.XXXXXXXX")
@@ -175,19 +186,28 @@ for asset in foot.ini wallpaper.png; do
     remember "$dest" yes
     sudo install -o root -g root -m 0644 -- "$SRC/$asset" "$dest"
 done
+# The user may have changed a command while sudo was waiting for a password.
+check_launcher
 backup_install "$SRC/aiuser" "$BIN" 0700
 if [[ "$settings" != "$old_conf" ]]; then backup_install "$settings" "$old_conf" 0600; fi
 backup_install "$SRC/uninstall.sh" "$UNINSTALL" 0700
 backup_install "$SRC/migration.py" "$MIGRATION" 0600
 backup_install "$SRC/weston.ini" "$CONFIG" 0600
-backup_install "$TMP/completion" "$COMPLETION" 0600
+bin_digest=$(file_digest "$SRC/aiuser")
+if [[ -e "$COMPLETION" || -L "$COMPLETION" ]] && ! matches_install "$COMPLETION" "$completion_digest"; then
+    printf 'Keeping existing Bash completion: %s\n' "$COMPLETION" >&2
+    completion_digest=-
+else
+    backup_install "$TMP/completion" "$COMPLETION" 0600
+    completion_digest=$(file_digest "$TMP/completion")
+fi
 # Never replace unrelated commands or completions. The caller's PATH is
 # consulted with a Bash builtin only. All external tools use the fixed PATH.
 shortcut=${BIN%/*}/ai
+completion_shortcut=${COMPLETION%/*}/ai
 other=$(PATH="$lookup_path" type -P ai || true)
 link_shortcut() {
     local path=$1
-    managed_shortcut "$path" && return 0
     if ln -sT -- aiuser "$path" 2>/dev/null; then
         changed+=("$path"); backups+=(""); privileged+=(no)
         printf 'Linked %s -> aiuser\n' "$path"
@@ -196,10 +216,17 @@ link_shortcut() {
         return 1
     fi
 }
+managed_shortcut "$shortcut" || bin_link=no
+managed_shortcut "$completion_shortcut" || completion_link=no
 if [[ -n "$other" && "$other" != "$shortcut" ]]; then
     printf 'Skipped ai shortcut because %s exists.\n' "$other" >&2
-elif link_shortcut "$shortcut"; then
-    link_shortcut "${COMPLETION%/*}/ai" || true
+elif [[ "$bin_link" == yes ]] || link_shortcut "$shortcut"; then
+    bin_link=yes
+    if [[ "$completion_digest" != - && "$completion_link" == no ]] && link_shortcut "$completion_shortcut"; then
+        completion_link=yes
+    fi
 fi
+write_command_record > "$TMP/commands.sha256"
+backup_install "$TMP/commands.sha256" "$RECORD" 0600
 printf '\nInstalled. Run: %s doctor\n' "$BIN"
 printf 'No changes to Codex, workspace, sudoers, user groups or host runtime ACL.\n'

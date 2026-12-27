@@ -1,5 +1,9 @@
 # AIUser changelog
 
+## Unreleased
+
+- The installer records the launcher and Bash completion checksums. Updates refuse to overwrite a replaced launcher, and removal keeps changed commands and completions. Original 0.4.0 and 0.5.0 launchers can upgrade directly.
+
 ## 0.5.0
 
 AIUser now publishes a tested source archive and SHA-256 checksum for each release. The existing installation commands and configuration format are unchanged.

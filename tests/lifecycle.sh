@@ -3,6 +3,8 @@
 set -euo pipefail
 umask 077
 cd "$(dirname "$0")/.."
+legacy=no
+if [[ ${1:-} == --legacy && -f README.ru.md ]]; then legacy=yes; fi
 fixture=$(mktemp -d)
 trap 'rm -rf -- "$fixture"' EXIT
 unset DISPLAY WAYLAND_DISPLAY XDG_RUNTIME_DIR
@@ -51,7 +53,16 @@ private_dir() { return 0; }
 sudo() {
     if [[ $1 == -n ]]; then shift; fi
     case "$1" in
-        -v|systemd-tmpfiles) return 0 ;;
+        -v)
+            auth_count=$(( ${auth_count:-0} + 1 ))
+            if [[ $auth_count == "${REPLACE_ON:-1}" ]]; then
+                case ${REPLACE_AT_AUTH:-} in
+                    launcher) echo '# replacement after preview' > "$HOME/.local/bin/aiuser" ;;
+                    completion) echo '# user completion' > "$HOME/.local/share/bash-completion/completions/aiuser" ;;
+                esac
+            fi
+            return 0 ;;
+        systemd-tmpfiles) return 0 ;;
         install) shift; [[ $1 != -d ]] || shift; shift 4
             if [[ ${!#} == */aiuser-launcher ]]; then command install -d "$@"; else command install "$@"; fi ;;
         cp|test|rm) "$@" ;;
@@ -61,6 +72,7 @@ sudo() {
 }
 install() {
     if [[ ${BREAK_UPDATE:-} == yes && ${!#} == */migration.py ]]; then return 42; fi
+    if [[ ${BREAK_UPDATE:-} == record && ${!#} == */commands.sha256 ]]; then return 43; fi
     command install "$@"
 }
 MOCK
@@ -71,23 +83,40 @@ bin=$HOME/.local/bin/aiuser
 config=$HOME/.config/aiuser/aiuser.conf
 shortcut=$HOME/.local/bin/ai
 completion=$HOME/.local/share/bash-completion/completions/ai
+record=$HOME/.config/aiuser/commands.sha256
 [[ -L $shortcut && -L $completion && $shortcut -ef $bin ]]
 [[ $(ai version) == "$("$bin" version)" ]]
+expect_status() {
+    local expected=$1 status=0
+    shift
+    "$@" > "$fixture/status" 2>&1 || status=$?
+    if [[ $status != "$expected" ]]; then cat "$fixture/status"; exit 1; fi
+}
 # Generated dynamically from the fixture launcher.
 # shellcheck source=/dev/null
 source "$completion"
 complete -p ai | grep -q _aiuser_completion
 echo '# custom' >> "$config"
+cp "$config" "$fixture/config.before"
 echo '# new build' >> aiuser
 if BREAK_UPDATE=yes "$bin" update --from "$src"; then exit 1; fi
 if grep -q 'new build' "$bin"; then exit 1; fi
+if [[ $legacy == no ]]; then
+    [[ $(stat -c %a "$record") == 600 ]]
+    cp "$record" "$fixture/record.before"
+    BREAK_UPDATE=record expect_status 43 "$bin" update --from "$src"
+    cmp "$fixture/record.before" "$record"
+    cmp "$fixture/config.before" "$config"
+    if grep -q 'new build' "$bin"; then exit 1; fi
+fi
 "$bin" update --from "$src"
 grep -q 'new build' "$bin"
-grep -q 'custom' "$config"
+cmp "$fixture/config.before" "$config"
+if [[ $legacy == no ]] && cmp -s "$record" "$fixture/record.before"; then exit 1; fi
 "$bin" uninstall --dry-run
 [[ -f $config && -L $shortcut ]]
 "$bin" uninstall <<< yes
-[[ ! -e $config && ! -e $bin && ! -e $fixture/etc/tmpfiles.d/aiuser-desktop.conf ]]
+[[ ! -e $config && ! -e $bin && ! -e $record && ! -e $fixture/etc/tmpfiles.d/aiuser-desktop.conf ]]
 [[ ! -L $shortcut && ! -L $completion ]]
 # A pre-existing executable elsewhere in PATH must not be shadowed.
 mkdir "$fixture/other"
@@ -101,4 +130,64 @@ echo 'personal completion' > "$completion"
 "$bin" uninstall <<< yes
 [[ $shortcut -ef $fixture/other/ai ]]
 grep -q 'personal completion' "$completion"
+if [[ $legacy == yes ]]; then echo 'Legacy lifecycle checks passed'; exit 0; fi
+
+# A pre-existing completion for the long name belongs to the user as well.
+long_completion=${completion%/*}/aiuser
+echo 'my completion' > "$long_completion"
+./aiuser install
+"$bin" update --from "$src"
+"$bin" uninstall <<< yes
+grep -Fxq 'my completion' "$long_completion"
+mv "$long_completion" "$fixture/personal"
+
+# Even a trusted, same-owner executable can replace the installed command.
+# Never source it during removal or overwrite it during reinstall.
+./aiuser install
+printf '%s\n' '#!/bin/bash' 'touch "$HOME/unexpected"' > "$bin"
+cp "$bin" "$fixture/replacement"
+echo 'edited' > "$long_completion"
+expect_status 1 bash "$HOME/.config/aiuser/uninstall.sh" --dry-run
+[[ ! -e $HOME/unexpected ]]
+expect_status 1 ./aiuser install
+expect_status 1 ./aiuser update --from "$src"
+./aiuser uninstall --dry-run > "$fixture/plan"
+grep -Fq "KEEP    $bin " "$fixture/plan"
+grep -Fq "KEEP    $long_completion " "$fixture/plan"
+./aiuser uninstall <<< yes
+cmp "$bin" "$fixture/replacement"
+grep -Fxq edited "$long_completion"
+[[ ! -e $HOME/unexpected && ! -e $config && ! -e $record ]]
+expect_status 1 ./aiuser install
+
+# Missing or malformed records never authorize overwriting arbitrary files.
+mv "$bin" "$fixture/saved-command"
+./aiuser install
+cp "$record" "$fixture/saved-record"
+echo 'invalid record' > "$record"
+expect_status 1 ./aiuser uninstall --dry-run
+expect_status 1 ./aiuser update --from "$src"
+mv "$record" "$fixture/invalid-record"
+expect_status 1 ./aiuser update --from "$src"
+./aiuser uninstall --dry-run > "$fixture/plan"
+grep -Fq "KEEP    $bin " "$fixture/plan"
+cp "$fixture/saved-record" "$record"
+"$bin" uninstall <<< yes
+[[ ! -e $bin && -e $long_completion ]]
+
+# Recheck the plan after confirmation, including a change during authentication.
+mv "$long_completion" "$fixture/edited-completion"
+./aiuser install
+cp "$bin" "$fixture/before-auth"
+# The installer authenticates first for the account check, then for system files.
+REPLACE_ON=2 REPLACE_AT_AUTH=launcher expect_status 1 ./aiuser update --from "$src"
+grep -Fxq '# replacement after preview' "$bin"
+cp "$fixture/before-auth" "$bin"
+REPLACE_ON=2 REPLACE_AT_AUTH=completion ./aiuser update --from "$src"
+grep -Fxq '# user completion' "$long_completion"
+REPLACE_AT_AUTH=launcher ./aiuser uninstall <<< yes > "$fixture/confirmed"
+grep -Fq "KEEP    $bin " "$fixture/confirmed"
+grep -Fxq '# replacement after preview' "$bin"
+grep -Fxq '# user completion' "$long_completion"
+[[ ! -e $config && ! -e $record ]]
 echo 'Lifecycle checks passed'

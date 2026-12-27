@@ -147,7 +147,7 @@ package_hint() {
         flock|setpriv) echo util-linux ;;
         systemctl|systemd-run|systemd-tmpfiles|journalctl) echo systemd ;;
         getent) echo libc-bin ;;
-        env|id|stat|realpath|timeout|sleep|mkdir) echo coreutils ;;
+        env|id|stat|realpath|timeout|sleep|mkdir|sha256sum) echo coreutils ;;
         *) echo "$1" ;;
     esac
 }
@@ -532,7 +532,7 @@ BASH
 
 doctor() {
     local pre=$1
-    [[ "$pre" != yes ]] || CORE_DEPS+=(systemd-tmpfiles)
+    [[ "$pre" != yes ]] || CORE_DEPS+=(systemd-tmpfiles sha256sum)
     [[ "$NO_NEW_PRIVS" != yes && "$RESOURCE_LIMITS" != yes ]] || CORE_DEPS+=(setpriv)
     [[ "$RESOURCE_LIMITS" != yes ]] || CORE_DEPS+=(systemd-run)
     local failures=0 warnings=0 missing_core=0 missing_optional=0 unknown=0
@@ -686,6 +686,42 @@ check_package_path() {
 managed_shortcut() {
     [[ -L "$1" && -O "${1%/*}" && "$(readlink -- "$1")" == aiuser ]]
 }
+# The installer and uninstaller compare only fixed paths. The record contains
+# two digests and two link flags, never filenames or shell instructions.
+file_digest() {
+    local sum
+    sum=$(sha256sum < "$1") || return 1
+    printf '%s\n' "${sum%% *}"
+}
+matches_install() {
+    [[ "$2" != - ]] && trusted_file "$1" && [[ "$(file_digest "$1")" == "$2" ]]
+}
+load_command_record() {
+    local record=$1 bin=$2 data
+    bin_digest=- completion_digest=- bin_link=no completion_link=no
+    if [[ -e "$record" || -L "$record" ]]; then
+        trusted_file "$record" || fail "Unsafe installation record: $record"
+        data=$(<"$record")
+        [[ "$data" =~ ^[0-9a-f]{64}\ ([0-9a-f]{64}|-)\ (yes|no)\ (yes|no)$ ]] ||
+            fail "Invalid installation record: $record"
+        read -r bin_digest completion_digest bin_link completion_link <<< "$data"
+    elif trusted_file "$bin"; then
+        # Only the unmodified v0.4.0 and v0.5.0 launchers predate the record.
+        # An unfamiliar Bash completion is left in place on upgrade.
+        bin_digest=$(file_digest "$bin") || fail "Cannot read $bin"
+        case "$bin_digest" in
+            eeb71a22b0fd38a8d2ed79456a5fe79428559164b6d6a0797031d64c10bb30f0)
+                completion_digest=35ab756e58e1df9cf356e4b94e41c47efe8729f6cefb1a0ce3934f91f416b351 ;;
+            83a3ad55f543b54ef3d24640fb67275f3129a37a8fb4eef20cdff75ec8ae8b43)
+                completion_digest=9922bc38f65bddbcc31a856cd4d34a04661055d020c325926601a84284e9fda9 ;;
+            *) bin_digest=-; return 0 ;;
+        esac
+        bin_link=yes completion_link=yes
+    fi
+}
+write_command_record() {
+    printf '%s %s %s %s\n' "$bin_digest" "$completion_digest" "$bin_link" "$completion_link"
+}
 manage() {
     local action=$1 package=$BASE script=install.sh
     shift
@@ -728,7 +764,7 @@ diagnose() {
     if [[ "$pre" == yes ]] && ! (load_config "$dir/aiuser.conf"); then
         printf '[FAIL] Cannot resolve package settings or agent. Checking dependencies only.\n'
         local dep
-        for dep in "${CORE_DEPS[@]}" systemd-tmpfiles setpriv "${DESKTOP_DEPS[@]}"; do
+        for dep in "${CORE_DEPS[@]}" systemd-tmpfiles sha256sum setpriv "${DESKTOP_DEPS[@]}"; do
             has_dep "$dep" || printf '[MISSING] %s (%s)\n' "$dep" "$(package_hint "$dep")"
         done
         return 1

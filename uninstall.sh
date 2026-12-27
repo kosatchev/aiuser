@@ -15,27 +15,37 @@ esac
 SRC=$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")")
 case "$SRC" in "$HOME"|"$HOME"/*) ;; *) preflight_fail 'Keep the package inside your private home, not the agent workspace.' ;; esac
 LAUNCHER="$SRC/aiuser"
-if [[ "$SRC" == "$HOME/.config/aiuser" ]]; then LAUNCHER="$HOME/.local/bin/aiuser"; fi
-for file in "$LAUNCHER" "$SRC/uninstall.sh"; do
-    [[ -f "$file" && ! -L "$file" && -O "$file" ]] || preflight_fail "Unexpected source file: $SRC/$file"
+RECORD="$HOME/.config/aiuser/commands.sha256"
+sources=("$SRC/uninstall.sh")
+if [[ "$SRC" == "$HOME/.config/aiuser" ]]; then
+    LAUNCHER="$HOME/.local/bin/aiuser"
+    sources+=("$RECORD")
+fi
+for file in "$LAUNCHER" "${sources[@]}"; do
+    [[ -f "$file" && ! -L "$file" && -O "$file" && "$(realpath -e -- "$file")" == "$file" ]] || preflight_fail "Unexpected source file: $file"
     mode=$(stat -c %a -- "$file")
-    (( (8#$mode & 022) == 0 )) || preflight_fail "Source writable by group/others: $SRC/$file"
+    (( (8#$mode & 022) == 0 )) || preflight_fail "Source writable by group/others: $file"
 done
+if [[ "$SRC" == "$HOME/.config/aiuser" ]]; then
+    # Check before importing any functions from the installed command.
+    read -r expected _ < "$RECORD" || preflight_fail 'Cannot read installation record.'
+    [[ "$expected" =~ ^[0-9a-f]{64}$ && "$(sha256sum < "$LAUNCHER")" == "$expected  -" ]] ||
+        preflight_fail 'Installed launcher changed. Run uninstall.sh from a trusted source package.'
+fi
 cd "$HOME"
-# Use the same trusted parser as the installer. Never source installed aiuser.conf
-# or execute the installed launcher, which may be incomplete or damaged.
+# Use the same trusted parser as the installer. Never source aiuser.conf.
 # shellcheck source=aiuser
 source "$LAUNCHER"
 fail() { printf 'uninstall-aiuser: %s\n' "$*" >&2; exit 1; }
 init_host
+require_deps sha256sum
 BIN="$HOME_HOST/.local/bin/aiuser"
 CONF="$HOME_HOST/.config/aiuser/aiuser.conf"
 COMPLETION="$HOME_HOST/.local/share/bash-completion/completions/aiuser"
 LOCK="$STATE/desktop.lock"
-SHORTCUTS=("${BIN%/*}/ai" "${COMPLETION%/*}/ai")
 RULE=/etc/tmpfiles.d/aiuser-desktop.conf
 # Config is removed LAST, so an interrupted removal can be retried.
-FILES=("$CONFIG" "$COMPLETION" "$HOME_HOST/.config/aiuser/migration.py" "$HOME_HOST/.config/aiuser/uninstall.sh" "$BIN" "$CONF")
+FILES=("$CONFIG" "$HOME_HOST/.config/aiuser/migration.py" "$HOME_HOST/.config/aiuser/uninstall.sh" "$RECORD" "$CONF")
 SYSTEM_FILES=("$RULE" "$FOOT_CONFIG" "$WALLPAPER")
 exists() { [[ -e "$1" || -L "$1" ]]; }
 check_user_paths() {
@@ -64,6 +74,7 @@ if ! exists "$CONF"; then
 fi
 load_config "$CONF"
 verify_shared_home
+load_command_record "$RECORD" "$BIN"
 expected_rules() {
     printf 'd %s 0700 %s %s -\na %s - - - - u::rwx,u:%s:--x,g::---,m::--x,o::---\nd %s 0700 %s %s -\n' \
         "$SOCKET_DIR" "$HOST_UID" "$HOST_GID" "$SOCKET_DIR" "$AGENT_UID" "$RUNTIME" "$AGENT_UID" "$AGENT_GID"
@@ -113,10 +124,22 @@ check_rule
 check_desktop
 printf 'Removal plan for %s (agent: %s):\n' "$HOST" "$AGENT"
 if [[ "$DESKTOP_ACTIVE" == yes ]]; then printf '  STOP    %s (user service)\n' "$UNIT"; else printf '  SKIP    %s (no active managed desktop detected)\n' "$UNIT"; fi
-for path in "${SHORTCUTS[@]}"; do
-    if managed_shortcut "$path"; then printf '  REMOVE  %s\n' "$path"
-    elif exists "$path"; then printf '  KEEP    %s (unrelated)\n' "$path"; fi
-done
+SHORTCUTS=() COMMANDS=() DIGESTS=()
+plan_command() {
+    local path=$1 digest=$2 link=$3 shortcut=${1%/*}/ai
+    if [[ "$link" == yes ]] && managed_shortcut "$shortcut"; then
+        SHORTCUTS+=("$shortcut")
+        printf '  REMOVE  %s\n' "$shortcut"
+    elif exists "$shortcut"; then printf '  KEEP    %s (unrelated)\n' "$shortcut"; fi
+    if matches_install "$path" "$digest"; then
+        COMMANDS+=("$path")
+        DIGESTS+=("$digest")
+        printf '  REMOVE  %s\n' "$path"
+    elif exists "$path"; then printf '  KEEP    %s (changed or unrelated)\n' "$path"
+    else printf '  SKIP    %s (absent)\n' "$path"; fi
+}
+plan_command "$BIN" "$bin_digest" "$bin_link"
+plan_command "$COMPLETION" "$completion_digest" "$completion_link"
 for path in "${SYSTEM_FILES[@]}" "${FILES[@]}"; do
     if exists "$path"; then printf '  REMOVE  %s\n' "$path"; else printf '  SKIP    %s (absent)\n' "$path"; fi
 done
@@ -151,6 +174,11 @@ done
 check_user_paths
 for path in "${SHORTCUTS[@]}"; do
     if managed_shortcut "$path"; then rm -- "$path"; fi
+done
+for i in "${!COMMANDS[@]}"; do
+    path=${COMMANDS[i]}
+    if matches_install "$path" "${DIGESTS[i]}"; then rm -- "$path"
+    else printf '  KEEP    %s (changed since confirmation)\n' "$path"; fi
 done
 for path in "${FILES[@]}"; do
     if exists "$path"; then rm -- "$path"; fi

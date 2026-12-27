@@ -78,6 +78,7 @@ The system tmpfiles file is generated with numeric IDs obtained on the destinati
 ~/.config/aiuser/uninstall.sh
 ~/.config/aiuser/migration.py
 ~/.config/aiuser/aiuser.conf
+~/.config/aiuser/commands.sha256          # private installation record
 ~/.config/aiuser/weston.ini
 /etc/aiuser-launcher/foot.ini             # root-owned, mode 0644
 /etc/aiuser-launcher/wallpaper.png        # root-owned, mode 0644
@@ -89,13 +90,15 @@ The system tmpfiles file is generated with numeric IDs obtained on the destinati
 /run/aiuser-runtime/                 # default private agent runtime
 ```
 
-Existing launcher/configuration/completion files, shared appearance files and the system rule are backed up using `.backup-YYYYMMDD-HHMMSS-PID`. Unexpected existing rules cause a safe refusal rather than being overwritten.
+Before replacing a managed file, the installer creates a backup ending in `.backup-YYYYMMDD-HHMMSS-PID`. It refuses to overwrite an unexpected system rule or an unrecognized launcher. An unrelated or edited Bash completion is left in place.
+
+The private `commands.sha256` file records the launcher and completion digests and which relative links AIUser manages. Original 0.4.0 and 0.5.0 launchers are recognized by their published file contents. For other installations, keep the record with its matching launcher. If a custom launcher blocks an update, inspect it and move it to a safe location before retrying. Do not copy the record from another installation.
 
 The installed files are not a transaction: a failed installation can leave some files updated. Read the error and inspect the backup filenames before retrying. If changing the runtime directory names, unit name or agent identity, stop the old desktop first. Existing directories must already match the new expected ownership/ACL or the installer refuses them. Old, unused runtime objects are not automatically removed; once the old rules are no longer present they disappear after a reboot.
 
 ## Appearance (ordinary files, no templates)
 
-The installer copies `weston.ini`, `foot.ini` and `wallpaper.png` byte-for-byte. Only the tmpfiles rule and Bash completion are generated. The fixed `/etc/aiuser-launcher/` directory lets both users read the appearance assets without exposing the primary user's home or substituting machine-specific paths. It is owned by root (0755); the two installed assets are owned by root (0644). Do not use a private or confidential image: the wallpaper is readable by local users.
+The installer copies `weston.ini`, `foot.ini` and `wallpaper.png` byte-for-byte. It generates the tmpfiles rule, Bash completion and command record. The fixed `/etc/aiuser-launcher/` directory lets both users read the appearance assets without exposing the primary user's home or substituting machine-specific paths. Root owns the directory (`0755`) and the two installed assets (`0644`). Choose a public image because local users can read the wallpaper.
 
 - **Wallpaper:** replace `wallpaper.png` in the trusted package before installation. The bundled PNG is a small neutral solid-color placeholder. `weston.ini` uses `background-image=/etc/aiuser-launcher/wallpaper.png` and `background-type=scale-crop`. To use only a solid background, comment out the `background-image` line and set `background-color`.
 - **Terminal:** edit the supplied `foot.ini`. It sets `initial-window-mode=maximized` in `[main]`. Use `windowed` or `fullscreen` if preferred. `aiuser desktop --terminal` explicitly passes the installed configuration to Foot. The agent's own `~/.config/foot/foot.ini` is neither modified nor loaded as the default for this launcher mode; other Foot launches can still use it.
@@ -156,7 +159,7 @@ Weston is a transient systemd user service, not an automatically restarted backg
 
 ## Bash completion
 
-The installer generates the file from the trusted launcher. No modification of `.bashrc` is made. With active `bash-completion` and its standard user data directory, Bash loads it automatically. To enable it immediately in the current Bash shell (or refresh it after upgrading):
+The installer generates the file from the trusted launcher and leaves `.bashrc` alone. With active `bash-completion` and its standard user data directory, Bash loads it automatically. If the installer kept a pre-existing completion, inspect it before use. To enable the generated completion immediately or refresh it after upgrading, run the following command.
 
 ```bash
 source "$HOME/.local/share/bash-completion/completions/aiuser"
@@ -236,7 +239,7 @@ find ~/.local/bin ~/.config/aiuser ~/.local/share/bash-completion/completions \
     /etc/tmpfiles.d /etc/aiuser-launcher -maxdepth 1 -name '*backup-*' -ls
 ```
 
-Restore the matching set of backup files from the same installation stamp, including the system tmpfiles rule (requires sudo). When rolling back to an earlier release without appearance assets, remove only the two verified `/etc/aiuser-launcher/foot.ini` and `/etc/aiuser-launcher/wallpaper.png` files if they did not exist before; leave backups intact. Inspect the restored rule and runtime directories before applying it; reboot with the restored rule when necessary. Never apply an unrelated backup or silently change user permissions to make a rollback succeed.
+Restore the matching set of backup files from the same installation stamp, including `commands.sha256` and the system tmpfiles rule (requires sudo). If the previous version had no command record, set the newer record aside. When rolling back to an earlier release without appearance assets, remove only the two verified `/etc/aiuser-launcher/foot.ini` and `/etc/aiuser-launcher/wallpaper.png` files if they did not exist before. Leave backups intact. Inspect the restored rule and runtime directories before applying it. Reboot with the restored rule when necessary. Never apply an unrelated backup or silently change user permissions to make a rollback succeed.
 
 ### Uninstall (recommended)
 
@@ -264,10 +267,13 @@ It removes only these installed files, if present:
 /etc/aiuser-launcher/foot.ini
 /etc/aiuser-launcher/wallpaper.png
 /etc/tmpfiles.d/aiuser-desktop.conf
+~/.config/aiuser/commands.sha256
 ~/.config/aiuser/aiuser.conf                 # removed last
 ```
 
-The system rule must be a regular, root-owned, non-group/world-writable file whose directives match the installed configuration, including the numeric account IDs. Local directories and files are checked for ownership, writable permission bits and symlinks. The uninstaller refuses an unexpected rule, unsafe path, unrelated active user service or unmanaged/stale socket rather than guessing or removing it. Local files are identified by their known installation paths and ownership, not by a cryptographic installation manifest; review the removal plan if you have repurposed those paths.
+The system rule must be a regular, root-owned, non-group/world-writable file whose directives match the installed configuration, including the numeric account IDs. The uninstaller checks ownership, permissions and symlinks and stops on an unexpected rule, unsafe path, unrelated active user service or unmanaged socket.
+
+If the installed launcher changed, run `bash uninstall.sh --dry-run` from the trusted package. A changed launcher or completion appears as `KEEP`. Files marked for removal are checked again after confirmation. The checksum record covers only the launcher and its Bash completion. Review the other paths in the plan, especially if you have repurposed them.
 
 No recursive deletion or `systemd-tmpfiles --remove` is performed. Runtime directories and the existing `desktop.lock` are deliberately retained: removing a live runtime directory or replacing a lock inode can interfere with running applications or another process. Empty parent directories (including `/etc/aiuser-launcher/`) and backups are also preserved. The agent's normal Foot configuration and any older host-local appearance images are not touched. The account, Codex credentials and history, workspace, home ACLs, packages, sudoers, groups and network settings are not changed. `aiuser stop`/uninstallation can disconnect GUI applications, but neither terminates all agent processes. After exiting other agent applications, reboot if you want the old temporary runtime objects to disappear.
 

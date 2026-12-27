@@ -21,5 +21,9 @@ dir=$tmp/$name
 [[ $(readlink "$dir/ai") == aiuser && $("$dir/ai" version) == "aiuser ${tag#v}" ]]
 mkdir "$dir/tests"
 cp tests/lifecycle.sh "$dir/tests/"
-bash "$dir/tests/lifecycle.sh"
+if [[ $tag == v0.5.0 && -f "$dir/README.ru.md" ]]; then
+    bash "$dir/tests/lifecycle.sh" --legacy
+else
+    bash "$dir/tests/lifecycle.sh"
+fi
 echo "Verified $archive"

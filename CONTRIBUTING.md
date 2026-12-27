@@ -19,7 +19,7 @@ Keep local plans and audits in `local/`. Leave machine-specific edits to `aiuser
 ## Release
 
 1. Set the version in the launcher and its test, update both quick starts and run the checks above. The configuration schema is versioned independently.
-2. Add one `## X.Y.Z` section to CHANGELOG.md. Its body becomes the release notes. Merge into main.
+2. Move the relevant unreleased changes into one `## X.Y.Z` section in CHANGELOG.md. Its body becomes the release notes. Merge into main.
 3. Tag the reviewed commit with an annotated tag. Never move a published tag.
 4. Build and verify the tag locally. The package check reproduces the build, compares bytes and exercises the extracted installer in a temporary fixture.
 
