@@ -1,10 +1,12 @@
 # AIUser operator guide
 
+[Русский](guide_RU.md) · [Account setup](setup.md) · [Quick start](../README.md)
+
 ## Requirements
 
 The target is a systemd-based Debian/Ubuntu/Linux Mint installation with Bash 4.4+ and a standard `/run` directory. One primary user and one agent account per computer are supported. The primary user's home must be a physical, owner-controlled directory with mode `0700` or `0750`. For `0750` the agent must have no read, write or traversal access, including via groups and ACLs. The launcher checks effective permissions as the agent. Keep package directories under a shared home owner-controlled and free of group or other write access. Both runtime directories still require `0700` (the dedicated socket directory has its own ACL). The agent must have a separate non-root UID, a separate physical home and no sudo permissions or listed sensitive group memberships. Both accounts and the workspace must already exist.
 
-For a headless installation:
+For a console installation, install the ACL tools and util-linux.
 
 ```bash
 sudo apt install acl util-linux
@@ -12,13 +14,13 @@ sudo apt install acl util-linux
 
 Bash, sudo, systemd-tmpfiles and standard utilities from coreutils/libc-bin are assumed to be installed. The launcher and installer do not install packages themselves. A functioning systemd **user** manager is not necessary for installation or `aiuser run`.
 
-Install the following only if you want the nested desktop:
+The nested desktop also needs Weston and Wayland utilities.
 
 ```bash
 sudo apt install weston wayland-utils
 ```
 
-Optional components:
+Choose optional components for the features you use.
 
 ```bash
 sudo apt install foot              # aiuser desktop --terminal
@@ -32,7 +34,7 @@ Codex is not required. Install and authorize it separately under the agent accou
 
 ## Configure for your machine
 
-Edit `aiuser.conf` in the trusted source checkout **before** installation. The defaults are:
+Edit `aiuser.conf` in the trusted source checkout **before** installation. The package uses these defaults.
 
 ```ini
 AGENT_USER=aiuser

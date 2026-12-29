@@ -24,6 +24,10 @@ cp tests/lifecycle.sh "$dir/tests/"
 if [[ $tag == v0.5.0 && -f "$dir/README.ru.md" ]]; then
     bash "$dir/tests/lifecycle.sh" --legacy
 else
+    for file in LICENSE README.md README_RU.md SECURITY.md SECURITY_RU.md docs/{guide,setup}{,_RU}.md docs/aiuser-help.png; do
+        [[ -s "$dir/$file" ]]
+    done
+    git show "refs/tags/$tag:LICENSE" | cmp - "$dir/LICENSE"
     bash "$dir/tests/lifecycle.sh"
 fi
 echo "Verified $archive"

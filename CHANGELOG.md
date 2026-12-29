@@ -4,6 +4,7 @@
 
 - The installer records the launcher and Bash completion checksums. Updates refuse to overwrite a replaced launcher, and removal keeps changed commands and completions. Original 0.4.0 and 0.5.0 launchers can upgrade directly.
 - Both `doctor` and `doctor --preinstall` now return 2 for a missing core dependency and 3 for inconclusive checks when no higher-priority error occurs.
+- Added the Apache License 2.0, bilingual account setup, operator and security guides, and a screenshot of the command help.
 
 ## 0.5.0
 

@@ -14,7 +14,7 @@ git diff --check
 
 The test suite covers command parsing, metadata and ACL scanning, symlink conflicts, a failed update and removal. For changes to privilege handling or graphics, also exercise real sudo, cgroup limits, terminal job control, Weston and Foot in a disposable Linux environment.
 
-Keep local plans and audits in `local/`. Leave machine-specific edits to `aiuser.conf`, generated files, credentials and migration reports out of commits.
+Keep local plans and audits in `local/`. Leave machine-specific edits to `aiuser.conf`, generated files, credentials and migration reports out of commits. Keep `README.md`, `README_RU.md` and the paired guides in sync.
 
 ## Release
 
